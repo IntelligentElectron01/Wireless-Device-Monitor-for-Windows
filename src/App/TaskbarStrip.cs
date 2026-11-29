@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -174,7 +174,7 @@ public sealed class TaskbarStrip : Window
         Place();
     }
 
-    const double PressedScale = 0.91;
+    const double PressedScale = 0.95;
     const int ReleaseMs = 240;
     FrameworkElement? _pressed;
     bool _held;
@@ -213,7 +213,7 @@ public sealed class TaskbarStrip : Window
         Run(_pressed, a);
     }
 
-    /// <summary>A click usually changes the item (to "connecting…"), which rebuilds it; the press carries on in the new one.</summary>
+    /// <summary>A click usually changes the item (to "connectingâ€¦"), which rebuilds it; the press carries on in the new one.</summary>
     void CarryPress()
     {
         if (_pressed is not StackPanel { Tag: string id }) return;
@@ -255,8 +255,8 @@ public sealed class TaskbarStrip : Window
             d?.Kind ?? (lastKind == DeviceKind.Generic && id.StartsWith("LOGI", StringComparison.Ordinal) ? DeviceKind.Mouse : lastKind),
             fg, glyphSize: 15, shapeHeight: 17);
         bool connecting = _c.IsConnecting(id);
-        Gauge(row, glyph, d is { Connected: true } ? d.Battery : null, fg, placeholder: connecting ? "…" : "–", charging: d is { Connected: true, Charging: true });
-        row.ToolTip = Tip(connecting ? $"{name}: connecting…"
+        Gauge(row, glyph, d is { Connected: true } ? d.Battery : null, fg, placeholder: connecting ? "â€¦" : "â€“", charging: d is { Connected: true, Charging: true });
+        row.ToolTip = Tip(connecting ? $"{name}: connectingâ€¦"
             : d is { SleepsWhenIdle: true } || id.StartsWith("LOGI", StringComparison.Ordinal) ? $"{name}: asleep or switched off. Move it to wake it."
             : d is null || !d.Connected ? $"{name}: not connected. Click to try to connect."
             : $"{name}: {Levels.Text(d.Battery)}{(d.Charging ? " (charging)" : "")}");
@@ -274,7 +274,7 @@ public sealed class TaskbarStrip : Window
     };
 
     /// <summary>Adds "icon, battery gauge, percentage" to a row. A null level draws an empty, dimmed gauge.</summary>
-    internal static void Gauge(StackPanel row, FrameworkElement icon, int? level, Brush fg, double gapBefore = 0, string placeholder = "–", bool charging = false, Color? backdrop = null)
+    internal static void Gauge(StackPanel row, FrameworkElement icon, int? level, Brush fg, double gapBefore = 0, string placeholder = "â€“", bool charging = false, Color? backdrop = null)
     {
         bool live = level is not null;
         var levelBrush = Theme.Brush(Theme.BandColor(Levels.Band(level)));
