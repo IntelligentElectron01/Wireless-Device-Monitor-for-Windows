@@ -607,6 +607,23 @@ Check(PopupRules.Choose(fullScreenOnMain: false, hasSecondScreen: true, hideInFu
 Check(PopupRules.Choose(true, true, true) == PopupScreen.Second && PopupRules.Choose(true, true, false) == PopupScreen.Second, "an app fills the main screen and there is a second screen: popups go there");
 Check(PopupRules.Choose(true, false, true) == PopupScreen.None, "an app fills the only screen: popups are held back when the setting is on");
 Check(PopupRules.Choose(true, false, false) == PopupScreen.Main, "an app fills the only screen: popups still show when the setting is off");
+{
+    var noon = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+    var watch = new ChargeWatch();
+    Check(!watch.Update("a", true, 8, noon), "charging is not assumed on first sight");
+    Check(!watch.Update("a", true, 9, noon.AddMinutes(1)), "a one-point climb is not taken as charging");
+    Check(watch.Update("a", true, 10, noon.AddMinutes(2)), "a level that keeps climbing means charging");
+    Check(watch.Update("a", true, 11, noon.AddMinutes(3)) && watch.Update("a", true, 11, noon.AddMinutes(6)), "still charging shortly after the last climb");
+    Check(!watch.Update("a", true, 11, noon.AddMinutes(8)), "a fast-climbing device that stops climbing is soon no longer shown as charging");
+    watch.Update("b", true, 50, noon); Check(watch.Update("b", true, 60, noon.AddMinutes(20)), "one big step up means charging");
+    Check(watch.Update("b", true, 60, noon.AddMinutes(34)) && !watch.Update("b", true, 60, noon.AddMinutes(36)), "after a first climb the charging mark lasts 15 minutes");
+    Check(watch.Update("b", true, 70, noon.AddMinutes(44)) && watch.Update("b", true, 70, noon.AddMinutes(80)), "a device that climbs in slow big steps keeps its charging mark between steps");
+    Check(!watch.Update("b", true, 60, noon.AddMinutes(81)), "a falling level ends charging at once");
+    watch.Update("c", true, 20, noon); watch.Update("c", false, 20, noon.AddMinutes(1));
+    Check(!watch.Update("c", true, 90, noon.AddMinutes(60)), "a device that comes back higher after being off is not shown as charging");
+    watch.Update("d", true, 30, noon); watch.Update("d", true, 29, noon.AddMinutes(1));
+    Check(!watch.Update("d", true, 30, noon.AddMinutes(2)), "a level wobbling by one point is not charging");
+}
 Check(new Settings().QuietInFullScreen, "popups are held back in full-screen apps by default");
     Check(System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"QuietInFullScreen\":false}")!.QuietInFullScreen == false, "the full-screen setting is read back from the settings file");
 }

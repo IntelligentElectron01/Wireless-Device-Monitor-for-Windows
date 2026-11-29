@@ -27,6 +27,7 @@ public sealed class AppController
     public HistoryStore History { get; }
     public DemoDeviceSource? Demo => _source as DemoDeviceSource;
     public bool IsDemo => Demo is not null;
+    readonly ChargeWatch _charge = new();
     public IReadOnlyList<DeviceReading> Devices { get; private set; } = [];
     public DateTime? LastSync { get; private set; }
     public string? Error { get; private set; }
@@ -124,7 +125,12 @@ public sealed class AppController
     void Apply(IReadOnlyList<DeviceReading> list)
     {
         var now = DateTime.UtcNow;
-        list = WithPinnedPlaceholders(_podsTracker.Enrich(list, now));
+        list = _podsTracker.Enrich(list, now);
+        // Devices that give only a level (most headphones and speakers): a climbing level means charging.
+        if (!IsDemo)
+            list = list.Select(d => d is { Pods: null, Charging: false } && _charge.Update(d.Id, d.Connected, d.Battery, now)
+                ? d with { Charging = true } : d).ToList();
+        list = WithPinnedPlaceholders(list);
         Devices = list;
         LastSync = now;
         bool settingsChanged = false;
