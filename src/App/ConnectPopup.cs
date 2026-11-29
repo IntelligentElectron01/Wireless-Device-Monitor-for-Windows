@@ -331,9 +331,10 @@ public sealed class ConnectPopup : Window
         var pods = d.Pods is { } p && p.View != PodView.None ? d.Pods : null;
         FrameworkElement icon = pods is not null
             ? PodIcons.Element(PodIcons.For(pods.View == PodView.Separate ? PodView.Pair : pods.View), fg, 25)
+            : _glyph is null ? PodIcons.ForKind(d.Kind, fg, glyphSize: 23, shapeHeight: 25)
             : new TextBlock
             {
-                Text = _glyph ?? FlyoutWindow.GlyphFor(d.Kind), FontFamily = (FontFamily)Application.Current.Resources["Icons"],
+                Text = _glyph, FontFamily = (FontFamily)Application.Current.Resources["Icons"],
                 FontSize = 23, Foreground = fg,
             };
         icon.VerticalAlignment = VerticalAlignment.Center;

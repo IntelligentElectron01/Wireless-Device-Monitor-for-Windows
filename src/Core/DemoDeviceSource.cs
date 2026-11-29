@@ -9,7 +9,7 @@ public sealed class DemoDeviceSource : IDeviceSource
         new("DEMO00000002", "Demo Mouse", DeviceKind.Mouse, true, 55) { Charging = true },
         new("DEMO00000003", "Demo Headphones", DeviceKind.Headphones, true, 24),
         new("DEMO00000004", "Demo Speaker", DeviceKind.Speaker, true, null),
-        new("DEMO00000005", "Demo Earbuds", DeviceKind.Headphones, true, 70) { Pods = new PodLevels(0, 70, 80, null, LeftInEar: true, RightInEar: true) },
+        new("DEMO00000005", "Demo Earbuds", DeviceKind.Earbuds, true, 70) { Pods = new PodLevels(0, 70, 80, null, LeftInEar: true, RightInEar: true) },
     ];
 
     /// <summary>Changes what the demo earbuds report, to try the different earbud layouts.</summary>
@@ -78,7 +78,7 @@ public sealed class DemoDeviceSource : IDeviceSource
         foreach (var d in Scan())
         {
             if (d.Battery is not int now || h.Get(d.Id).Count > 0) continue;
-            double perHour = d.Kind == DeviceKind.Headphones ? 2.2 : 0.35;
+            double perHour = d.Kind is DeviceKind.Headphones or DeviceKind.Earbuds ? 2.2 : 0.35;
             double level = now + perHour * 80;
             for (int hoursAgo = 160; hoursAgo >= 0; hoursAgo -= 2)
             {

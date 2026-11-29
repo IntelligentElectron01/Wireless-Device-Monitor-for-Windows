@@ -80,7 +80,7 @@ if (args.Length > 1 && args[0] == "switch")
     // Developer check, only run with the user's say-so: "switch off" disconnects the first connected headphones,
     // "switch on" connects the first not-connected ones, then watches what Windows reports for 15 seconds.
     bool off = args[1] == "off";
-    var target = new WindowsDeviceSource().Scan().FirstOrDefault(d => d.Kind == DeviceKind.Headphones && d.Connected == off
+    var target = new WindowsDeviceSource().Scan().FirstOrDefault(d => d.Kind is DeviceKind.Headphones or DeviceKind.Earbuds && d.Connected == off
                                                                       && BluetoothConnector.AudioLinks(d.Id).Count > 0);
     if (target is null) { Console.WriteLine("no matching headphones"); return 1; }
     string detail;
@@ -624,6 +624,9 @@ Check(PopupRules.Choose(true, false, false) == PopupScreen.Main, "an app fills t
     watch.Update("d", true, 30, noon); watch.Update("d", true, 29, noon.AddMinutes(1));
     Check(!watch.Update("d", true, 30, noon.AddMinutes(2)), "a level wobbling by one point is not charging");
 }
+Check(WindowsDeviceSource.LooksLikeEarbuds("Renamed by owner", 0x2024) && WindowsDeviceSource.LooksLikeEarbuds("Galaxy Buds2 Pro", null) && WindowsDeviceSource.LooksLikeEarbuds("WF-1000XM5", null), "earbuds are recognised by product number or by name");
+Check(!WindowsDeviceSource.LooksLikeEarbuds("WH-1000XM6", null) && !WindowsDeviceSource.LooksLikeEarbuds("AirPods Max", 0x200A) && !WindowsDeviceSource.LooksLikeEarbuds("Flex 2 SoundLink", null), "over-ear headphones and speakers are not taken for earbuds");
+Check((int)DeviceKind.Earbuds == 7 && (int)DeviceKind.Phone == 6, "device kinds keep the numbers the settings file remembers");
 Check(new Settings().QuietInFullScreen, "popups are held back in full-screen apps by default");
     Check(System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"QuietInFullScreen\":false}")!.QuietInFullScreen == false, "the full-screen setting is read back from the settings file");
 }

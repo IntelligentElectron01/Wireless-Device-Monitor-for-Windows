@@ -1,6 +1,7 @@
 namespace WirelessDeviceMonitor.Core;
 
-public enum DeviceKind { Generic, Mouse, Keyboard, Headphones, Speaker, Gamepad, Phone }
+// New kinds go at the end: the number is what the settings file remembers.
+public enum DeviceKind { Generic, Mouse, Keyboard, Headphones, Speaker, Gamepad, Phone, Earbuds }
 
 /// <summary>One paired Bluetooth device as read from Windows. Id is the Bluetooth address.</summary>
 public sealed record DeviceReading(string Id, string Name, DeviceKind Kind, bool Connected, int? Battery)

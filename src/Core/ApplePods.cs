@@ -171,7 +171,7 @@ public sealed class PodsTracker
     public static bool Wanted(IEnumerable<DeviceReading> devices) => devices.Any(NeedsPods);
 
     static bool NeedsPods(DeviceReading d) =>
-        d is { Connected: true, Battery: null, AppleModel: not null, Kind: DeviceKind.Headphones or DeviceKind.Generic };
+        d is { Connected: true, Battery: null, AppleModel: not null, Kind: DeviceKind.Headphones or DeviceKind.Earbuds or DeviceKind.Generic };
 
     /// <summary>Fills in levels for connected Apple earbuds that Windows has no level for.</summary>
     public IReadOnlyList<DeviceReading> Enrich(IReadOnlyList<DeviceReading> devices, DateTime utcNow)

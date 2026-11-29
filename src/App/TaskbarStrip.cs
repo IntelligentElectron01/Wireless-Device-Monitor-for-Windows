@@ -191,12 +191,9 @@ public sealed class TaskbarStrip : Window
             return row;
         }
 
-        var glyph = new TextBlock
-        {
-            Text = FlyoutWindow.GlyphFor(d?.Kind ?? (lastKind == DeviceKind.Generic && id.StartsWith("LOGI", StringComparison.Ordinal) ? DeviceKind.Mouse : lastKind)),
-            FontFamily = (FontFamily)Application.Current.Resources["Icons"],
-            FontSize = 15, Foreground = fg, VerticalAlignment = VerticalAlignment.Center,
-        };
+        var glyph = PodIcons.ForKind(
+            d?.Kind ?? (lastKind == DeviceKind.Generic && id.StartsWith("LOGI", StringComparison.Ordinal) ? DeviceKind.Mouse : lastKind),
+            fg, glyphSize: 15, shapeHeight: 17);
         bool connecting = _c.IsConnecting(id);
         Gauge(row, glyph, d is { Connected: true } ? d.Battery : null, fg, placeholder: connecting ? "…" : "–", charging: d is { Connected: true, Charging: true });
         row.ToolTip = Tip(connecting ? $"{name}: connecting…"

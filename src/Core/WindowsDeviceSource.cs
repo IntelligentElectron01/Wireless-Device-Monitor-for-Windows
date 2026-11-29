@@ -165,7 +165,7 @@ public sealed partial class WindowsDeviceSource : IDeviceSource
             switch (major)
             {
                 case 2: return DeviceKind.Phone;
-                case 4: return minor is 5 or 10 ? DeviceKind.Speaker : DeviceKind.Headphones;
+                case 4: return minor is 5 or 10 ? DeviceKind.Speaker : Earbuds() ? DeviceKind.Earbuds : DeviceKind.Headphones;
                 case 5:
                     if ((minor & 0x30) == 0x10) return DeviceKind.Keyboard;
                     if ((minor & 0x30) == 0x20) return DeviceKind.Mouse;
@@ -179,7 +179,8 @@ public sealed partial class WindowsDeviceSource : IDeviceSource
         if (n2.Contains("MOUSE") || n2.Contains("TRACKPAD") || n2.Contains("TRACKBALL")) return DeviceKind.Mouse;
         if (n2.Contains("KEYBOARD") || n2.Contains("KEYS")) return DeviceKind.Keyboard;
         if (n2.Contains("CONTROLLER") || n2.Contains("GAMEPAD")) return DeviceKind.Gamepad;
-        if (n2.Contains("BUDS") || n2.Contains("PODS") || n2.Contains("HEADPHONE") || n2.Contains("HEADSET")) return DeviceKind.Headphones;
+        if (Earbuds()) return DeviceKind.Earbuds;
+        if (n2.Contains("HEADPHONE") || n2.Contains("HEADSET")) return DeviceKind.Headphones;
         if (n2.Contains("SPEAKER")) return DeviceKind.Speaker;
         bool mouse = classes.Contains("MOUSE"), kb = classes.Contains("KEYBOARD");
         if (mouse && !kb) return DeviceKind.Mouse;
@@ -188,6 +189,22 @@ public sealed partial class WindowsDeviceSource : IDeviceSource
         if (classes.Contains("MEDIA") || classes.Contains("AUDIOENDPOINT")) return DeviceKind.Headphones;
         if (classes.Contains("XNACOMPOSITE") || classes.Contains("XBOXCOMPOSITE")) return DeviceKind.Gamepad;
         return DeviceKind.Generic;
+
+        // Bluetooth itself does not tell earbuds from headphones, so this goes by the product: Apple and Beats
+        // earbuds by their product number (the name can be changed by the owner), others by their name.
+        bool Earbuds() => LooksLikeEarbuds(name, nodes.Select(n => AppleModelFromInstanceId(n.InstanceId)).FirstOrDefault(m => m is not null));
+    }
+
+    /// <summary>Product numbers of Apple and Beats earbuds (AirPods, AirPods Pro, Powerbeats Pro, Beats buds).</summary>
+    static readonly HashSet<int> AppleEarbuds =
+        [0x2002, 0x200F, 0x2013, 0x2019, 0x201B, 0x200E, 0x2014, 0x2024, 0x200B, 0x2011, 0x2012, 0x2016];
+
+    public static bool LooksLikeEarbuds(string name, int? appleModel)
+    {
+        if (appleModel is int m && AppleEarbuds.Contains(m)) return true;
+        string n = name.ToUpperInvariant();
+        if (n.Contains("PODS MAX")) return false;   // over-ear, despite the name
+        return n.Contains("BUDS") || n.Contains("PODS") || n.Contains("EARBUD") || n.Contains("EARPHONE") || n.Contains("WF-");
     }
 
     // ---- native plumbing -------------------------------------------------------------------

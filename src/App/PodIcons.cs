@@ -24,6 +24,18 @@ public static class PodIcons
         _ => Pair,
     };
 
+    /// <summary>
+    /// The icon for a kind of device: the earbud pair for earbuds, a symbol from Windows' icon font for the rest.
+    /// </summary>
+    public static FrameworkElement ForKind(DeviceKind kind, Brush fill, double glyphSize, double shapeHeight) =>
+        kind == DeviceKind.Earbuds
+            ? Element(Pair, fill, shapeHeight)
+            : new TextBlock
+            {
+                Text = FlyoutWindow.GlyphFor(kind), FontFamily = (FontFamily)Application.Current.Resources["Icons"],
+                FontSize = glyphSize, Foreground = fill, VerticalAlignment = VerticalAlignment.Center,
+            };
+
     /// <summary>A ready-to-place icon, 15 units tall, in the given colour.</summary>
     public static Path Element(Geometry g, Brush fill, double height = 17) => new()
     {

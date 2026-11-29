@@ -179,8 +179,8 @@ public partial class FlyoutWindow : Window
         {
             Id = d.Id,
             Name = name,
-            Glyph = d is { Connected: true, Pods: not null } ? "" : GlyphFor(d.Kind),
-            Icon = d is { Connected: true, Pods: { } shown } ? PodIcons.For(shown.View) : null,
+            Glyph = d is { Connected: true, Pods: not null } or { Kind: DeviceKind.Earbuds } ? "" : GlyphFor(d.Kind),
+            Icon = d is { Connected: true, Pods: { } shown } ? PodIcons.For(shown.View) : d.Kind == DeviceKind.Earbuds ? PodIcons.Pair : null,
             LevelText = !d.Connected ? "Not connected" : d.Pods is { } pods ? (pods.LeftCharging || pods.RightCharging ? "⚡ " : "") + pods.Short()
                       : d.Charging && d.Battery is not null ? $"⚡ {d.Battery}%" : Levels.Text(d.Battery),
             Level = live ? d.Battery!.Value : 0,

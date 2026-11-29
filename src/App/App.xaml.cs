@@ -376,6 +376,12 @@ public partial class App : Application
                 Save(bar, Path.Combine(dir, $"strip-pods{i}-{tag}.png"));
             }
             c.Demo!.CyclePods();
+            // Earbuds that are not connected keep their own icon (not the headphones one).
+            c.Demo!.ToggleConnected("DEMO00000005");
+            await c.RefreshAsync();
+            await Idle();
+            Save(bar, Path.Combine(dir, $"strip-away-{tag}.png"));
+            c.Demo!.ToggleConnected("DEMO00000005");
             await c.RefreshAsync();
             bar.Close();
             c.Change(s => { s.For("DEMO00000002").Pinned = false; s.For("DEMO00000005").Pinned = false; });
