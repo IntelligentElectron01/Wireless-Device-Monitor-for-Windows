@@ -181,7 +181,7 @@ public sealed class TaskbarStrip : Window
     public event Action? SettingsRequested;
 
     /// <summary>Right-click: what can be done with the device under the pointer, then the app's own entries.</summary>
-    void ShowMenu(StackPanel? item)
+    async void ShowMenu(StackPanel? item)
     {
         var menu = new ContextMenu
         {
@@ -190,6 +190,14 @@ public sealed class TaskbarStrip : Window
         };
         if (item?.Tag is string id)
         {
+            // Bluetooth audio devices can be connected and disconnected on request; other kinds cannot.
+            if (!_c.IsConnecting(id) && _c.Devices.FirstOrDefault(d => d.Id == id) is { } dev && await _c.CanSwitchAsync(id))
+            {
+                menu.Items.Add(dev.Connected
+                    ? MenuEntry("Disconnect", () => _ = _c.TryDisconnectAsync(id))
+                    : MenuEntry("Connect", () => _ = _c.TryConnectAsync(id)));
+                menu.Items.Add(new Separator());
+            }
             menu.Items.Add(MenuEntry("Battery history", () => HistoryRequested?.Invoke(id)));
             menu.Items.Add(MenuEntry("Rename", () => RenameRequested?.Invoke(id)));
             menu.Items.Add(MenuEntry("Unpin from taskbar", () => _c.Change(s => s.For(id).Pinned = false)));
