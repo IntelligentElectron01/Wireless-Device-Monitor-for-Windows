@@ -192,7 +192,7 @@ public sealed class ConnectPopup : Window
         ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.WidthAndHeight;
         WindowStartupLocation = WindowStartupLocation.Manual;
-        Left = -10000; Top = -10000;
+        Left = 0; Top = -Headroom;   // starts on the main screen, so it is sized for that screen from the outset
         FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
         FontSize = 13;
         UseLayoutRounding = true;
@@ -224,7 +224,7 @@ public sealed class ConnectPopup : Window
             long ex = GetWindowLongPtrW(hwnd, -20).ToInt64();
             SetWindowLongPtrW(hwnd, -20, new IntPtr(ex | 0x08000000L /* NOACTIVATE */ | 0x00000080L /* TOOLWINDOW */));
         };
-        if (still) { _pill.Margin = new Thickness(12, 10, 12, 18); _move.Y = 0; _scale.ScaleX = _scale.ScaleY = 1; return; }
+        if (still) { Left = -10000; Top = -10000; _pill.Margin = new Thickness(12, 10, 12, 18); _move.Y = 0; _scale.ScaleX = _scale.ScaleY = 1; return; }
         SizeChanged += (_, _) => Centre();
         Loaded += (_, _) =>
         {
@@ -247,12 +247,37 @@ public sealed class ConnectPopup : Window
         };
     }
 
+    bool _centring;
+
+    /// <summary>
+    /// Puts the pill at the top centre of the main screen. Worked out in the screen's own pixels from the
+    /// window's real size: with screens set to different scaling, positions given in WPF's units land off-centre.
+    /// </summary>
     void Centre()
     {
-        var area = SystemParameters.WorkArea;
-        Left = area.Left + (area.Width - ActualWidth) / 2;
-        Top = area.Top - Headroom;
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero || _centring) return;
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfoW(MonitorFromPoint(default, 1 /* the main screen */), ref info)) return;
+        _centring = true;
+        try
+        {
+            // Arriving on a screen with different scaling makes Windows resize the window, so place it again
+            // from the new size until it stays put.
+            for (int pass = 0; pass < 3; pass++)
+            {
+                if (!GetWindowRect(hwnd, out var w)) return;
+                var (x, y) = Place(info.Monitor.Left, info.Monitor.Right, info.Work.Top, w.Right - w.Left, GetDpiForWindow(hwnd) / 96.0);
+                if (w.Left == x && w.Top == y) return;
+                SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, 0x0001 /* keep size */ | 0x0004 /* keep order */ | 0x0010 /* no focus */);
+            }
+        }
+        finally { _centring = false; }
     }
+
+    /// <summary>Top-left corner, in screen pixels, that centres a window of the given width on a screen.</summary>
+    internal static (int X, int Y) Place(int screenLeft, int screenRight, int top, int width, double scale) =>
+        (screenLeft + (screenRight - screenLeft - width) / 2, top - (int)Math.Round(Headroom * scale));
 
     /// <summary>Battery levels often arrive a few seconds after the connection (earbuds especially), so keep the pill current.</summary>
     void Refresh()
@@ -417,6 +442,10 @@ public sealed class ConnectPopup : Window
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfoW(IntPtr monitor, ref MonitorInfo info);
+    [StructLayout(LayoutKind.Sequential)] struct ScreenPoint { public int X, Y; }
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(ScreenPoint point, uint flags);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
     [DllImport("user32.dll")] static extern IntPtr GetWindowLongPtrW(IntPtr hwnd, int index);
     [DllImport("user32.dll")] static extern IntPtr SetWindowLongPtrW(IntPtr hwnd, int index, IntPtr value);
