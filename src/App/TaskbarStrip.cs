@@ -183,11 +183,9 @@ public sealed class TaskbarStrip : Window
     /// <summary>Right-click: what can be done with the device under the pointer, then the app's own entries.</summary>
     async void ShowMenu(StackPanel? item)
     {
-        var menu = new ContextMenu
-        {
-            PlacementTarget = item ?? (UIElement)_pill,
-            Placement = System.Windows.Controls.Primitives.PlacementMode.Top, VerticalOffset = -10,
-        };
+        // Placed at the pointer and not anchored to the strip: an anchored menu follows the strip's window, and the
+        // strip slides away with an auto-hide taskbar as soon as the menu comes to the front.
+        var menu = new ContextMenu { Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint };
         if (item?.Tag is string id)
         {
             // Bluetooth audio devices can be connected and disconnected on request; other kinds cannot.
