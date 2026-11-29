@@ -603,6 +603,10 @@ Check(new Settings().OutputPopup && new Settings().InputPopup, "output and micro
 Check(!StripRules.ShouldStepAside(barOnScreen: false, barAboveApp: false), "taskbar slid away under a full-screen app: the strip stays attached, ready to slide back with it");
 Check(!StripRules.ShouldStepAside(barOnScreen: true, barAboveApp: true), "taskbar shown on top of a full-screen app: the strip shows with it");
 Check(StripRules.ShouldStepAside(barOnScreen: true, barAboveApp: false), "taskbar still up but under a full-screen app: the strip steps aside");
+Check(PopupRules.Choose(fullScreenOnMain: false, hasSecondScreen: true, hideInFullScreen: true) == PopupScreen.Main, "popups show on the main screen when nothing fills it");
+Check(PopupRules.Choose(true, true, true) == PopupScreen.Second && PopupRules.Choose(true, true, false) == PopupScreen.Second, "an app fills the main screen and there is a second screen: popups go there");
+Check(PopupRules.Choose(true, false, true) == PopupScreen.None, "an app fills the only screen: popups are held back when the setting is on");
+Check(PopupRules.Choose(true, false, false) == PopupScreen.Main, "an app fills the only screen: popups still show when the setting is off");
 Check(new Settings().QuietInFullScreen, "popups are held back in full-screen apps by default");
     Check(System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"QuietInFullScreen\":false}")!.QuietInFullScreen == false, "the full-screen setting is read back from the settings file");
 }

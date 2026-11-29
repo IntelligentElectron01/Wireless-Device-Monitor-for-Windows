@@ -12,3 +12,18 @@ public static class StripRules
     /// <param name="barAboveApp">The taskbar is stacked above the full-screen app, so the user can see it.</param>
     public static bool ShouldStepAside(bool barOnScreen, bool barAboveApp) => barOnScreen && !barAboveApp;
 }
+
+/// <summary>Where a drop-down popup goes.</summary>
+public enum PopupScreen { None, Main, Second }
+
+public static class PopupRules
+{
+    /// <summary>
+    /// Popups belong on the main screen. While an app fills the main screen they go to another screen if there
+    /// is one, where they cover nothing; with a single screen the "hide in full-screen apps" setting decides.
+    /// </summary>
+    public static PopupScreen Choose(bool fullScreenOnMain, bool hasSecondScreen, bool hideInFullScreen) =>
+        !fullScreenOnMain ? PopupScreen.Main
+        : hasSecondScreen ? PopupScreen.Second
+        : hideInFullScreen ? PopupScreen.None : PopupScreen.Main;
+}

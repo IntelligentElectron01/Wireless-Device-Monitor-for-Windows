@@ -40,7 +40,8 @@ public sealed class ConnectPopup : Window
     /// <param name="glyph">An icon to use instead of the one for the device's kind (the laptop, for its own speakers).</param>
     public static bool Announce(AppController c, DeviceReading d, PopupKind kind = PopupKind.Connected, string? glyph = null)
     {
-        if (HeldBack(c.Settings)) return false;
+        IntPtr screen = TargetScreen(c.Settings);
+        if (screen == IntPtr.Zero) return false;
         // A device that has just connected usually becomes the sound output in the same moment. Its "Connected"
         // pill already says what happened, so a second pill for the same device straight after is left out.
         if (kind is PopupKind.Output or PopupKind.Input && ((_lastConnected.Id == d.Id && (DateTime.UtcNow - _lastConnected.At).TotalSeconds < 8)
@@ -61,20 +62,47 @@ public sealed class ConnectPopup : Window
             }
             return true;
         }
-        _open = new ConnectPopup(c, d, kind, glyph);
+        _open = new ConnectPopup(c, d, kind, glyph, screen: screen);
         _open.Show();
         return true;
     }
 
     /// <summary>
-    /// Exclusive full-screen games and presentations are never drawn over. With the setting on, the same goes for
-    /// any app whose window fills the whole screen (borderless games, full-screen video).
+    /// The screen the next popup goes on, or nothing when it should be held back. Exclusive full-screen games and
+    /// presentations are never interrupted. Otherwise popups go on the main screen; while an app fills that
+    /// screen (a borderless game, full-screen video) they go on another screen if there is one, and with a
+    /// single screen the setting decides.
     /// </summary>
-    static bool HeldBack(Settings s)
+    static IntPtr TargetScreen(Settings s)
     {
-        if (SHQueryUserNotificationState(out int state) == 0 && state is 3 or 4) return true;
-        return s.QuietInFullScreen && FullScreenInFront();
+        if (SHQueryUserNotificationState(out int state) == 0 && state is 3 or 4) return IntPtr.Zero;
+        IntPtr main = MonitorFromPoint(default, 1 /* the main screen */);
+        IntPtr full = FullScreenWindowInFront();
+        bool onMain = full != IntPtr.Zero && MonitorFromWindow(full, 2) == main;
+        IntPtr second = onMain ? OtherScreen(main) : IntPtr.Zero;
+        return PopupRules.Choose(onMain, second != IntPtr.Zero, s.QuietInFullScreen) switch
+        {
+            PopupScreen.Main => main,
+            PopupScreen.Second => second,
+            _ => IntPtr.Zero,
+        };
     }
+
+    /// <summary>A screen other than the given one, or nothing if it is the only screen.</summary>
+    static IntPtr OtherScreen(IntPtr not)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (screen, _, _, _) =>
+        {
+            if (screen == not) return true;
+            found = screen;
+            return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    delegate bool ScreenCallback(IntPtr screen, IntPtr dc, IntPtr rect, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, ScreenCallback callback, IntPtr data);
 
     /// <summary>
     /// True while the window in front fills its whole screen (a game, full-screen video, a presentation).
@@ -174,9 +202,12 @@ public sealed class ConnectPopup : Window
 
     readonly string? _glyph;
 
-    ConnectPopup(AppController c, DeviceReading d, PopupKind kind, string? glyph, bool still = false)
+    readonly IntPtr _screen;
+
+    ConnectPopup(AppController c, DeviceReading d, PopupKind kind, string? glyph, bool still = false, IntPtr screen = default)
     {
         _c = c;
+        _screen = screen;
         _id = d.Id;
         _kind = kind;
         _glyph = glyph;
@@ -232,7 +263,9 @@ public sealed class ConnectPopup : Window
             // The pill is drawn once into a picture, and the motion then only moves and scales that picture.
             // Re-drawing text and shapes on every frame is what makes a slide look uneven.
             _pill.CacheMode = new BitmapCache { RenderAtScale = VisualTreeHelper.GetDpi(this).DpiScaleX, SnapsToDevicePixels = true };
-            Dispatcher.BeginInvoke(Enter, DispatcherPriority.ContextIdle);
+            // Centred once more when everything has settled: on a screen with other scaling the window's size
+            // is corrected a moment after it arrives.
+            Dispatcher.BeginInvoke(() => { Centre(); Enter(); }, DispatcherPriority.ContextIdle);
         };
         MouseLeftButtonUp += (_, _) => Leave();
         _hold.Tick += (_, _) => Leave();
@@ -250,7 +283,7 @@ public sealed class ConnectPopup : Window
     bool _centring;
 
     /// <summary>
-    /// Puts the pill at the top centre of the main screen. Worked out in the screen's own pixels from the
+    /// Puts the pill at the top centre of its screen. Worked out in the screen's own pixels from the
     /// window's real size: with screens set to different scaling, positions given in WPF's units land off-centre.
     /// </summary>
     void Centre()
@@ -258,7 +291,8 @@ public sealed class ConnectPopup : Window
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero || _centring) return;
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
-        if (!GetMonitorInfoW(MonitorFromPoint(default, 1 /* the main screen */), ref info)) return;
+        // The chosen screen, or the main one if that screen has since been unplugged.
+        if ((_screen == IntPtr.Zero || !GetMonitorInfoW(_screen, ref info)) && !GetMonitorInfoW(MonitorFromPoint(default, 1), ref info)) return;
         _centring = true;
         try
         {
