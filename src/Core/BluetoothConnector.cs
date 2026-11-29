@@ -264,15 +264,15 @@ public static class BluetoothConnector
     /// <summary>
     /// Asks Windows to say whenever the sound output or the microphone changes, however it was changed. Costs
     /// nothing while nothing changes. The callback (true for the microphone) arrives on a Windows thread and
-    /// must return quickly.
+    /// must return quickly. <paramref name="endpointsChanged"/> is called when a sound device appears or leaves.
     /// </summary>
-    public static bool WatchOutput(Action<bool> changed)
+    public static bool WatchOutput(Action<bool> changed, Action? endpointsChanged = null)
     {
         try
         {
             if (_listener is not null) return true;
             var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorCom();
-            var listener = new OutputListener(changed);
+            var listener = new OutputListener(changed, endpointsChanged);
             if (enumerator.RegisterEndpointNotificationCallback(listener) < 0) return false;
             _watching = enumerator; _listener = listener;   // kept so they are not cleaned up while Windows holds them
             return true;
@@ -280,9 +280,14 @@ public static class BluetoothConnector
         catch (Exception e) when (e is COMException or InvalidCastException or UnauthorizedAccessException or NotSupportedException) { return false; }
     }
 
-    sealed class OutputListener(Action<bool> changed) : IMMNotificationClient
+    sealed class OutputListener(Action<bool> changed, Action? endpointsChanged) : IMMNotificationClient
     {
-        public int OnDeviceStateChanged(string id, int state) => 0;
+        // A sound device appearing or leaving (headphones connecting by themselves, for one).
+        public int OnDeviceStateChanged(string id, int state)
+        {
+            try { endpointsChanged?.Invoke(); } catch { /* never throw into Windows */ }
+            return 0;
+        }
         public int OnDeviceAdded(string id) => 0;
         public int OnDeviceRemoved(string id) => 0;
         public int OnDefaultDeviceChanged(int flow, int role, string? id)

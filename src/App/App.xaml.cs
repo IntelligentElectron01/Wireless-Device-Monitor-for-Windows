@@ -161,6 +161,13 @@ public partial class App : Application
         {
             _outputPause.Tick += async (_, _) => { _outputPause.Stop(); await AnnounceSoundAsync(false); };
             _inputPause.Tick += async (_, _) => { _inputPause.Stop(); await AnnounceSoundAsync(true); };
+            _rescanPause.Tick += async (_, _) =>
+            {
+                _rescanPause.Stop();
+                await _c.RefreshAsync();
+                // The battery level can arrive a little after the connection itself.
+                if (--_rescansLeft > 0) { _rescanPause.Interval = TimeSpan.FromSeconds(3); _rescanPause.Start(); }
+            };
             Task.Run(() =>
             {
                 _lastOutput = BluetoothConnector.CurrentOutput();
@@ -170,7 +177,8 @@ public partial class App : Application
                 {
                     var pause = input ? _inputPause : _outputPause;
                     pause.Stop(); pause.Start();
-                }));
+                    RescanSoon();
+                }), () => Dispatcher.BeginInvoke(RescanSoon));
                 if (!watching) Dispatcher.BeginInvoke(() => _c.OutputSwitched += d => ConnectPopup.Announce(_c, d, PopupKind.Output));
             });
         }
@@ -248,6 +256,19 @@ public partial class App : Application
     readonly DispatcherTimer _outputPause = new() { Interval = TimeSpan.FromMilliseconds(400) };
     readonly DispatcherTimer _inputPause = new() { Interval = TimeSpan.FromMilliseconds(400) };
     string? _lastOutput, _lastInput;
+
+    // A device that connects by itself shows up as a sound device appearing or the sound output moving. Windows
+    // reports both, so the list is re-read right then instead of at the next 30-second scan.
+    readonly DispatcherTimer _rescanPause = new();
+    int _rescansLeft;
+
+    void RescanSoon()
+    {
+        _rescansLeft = 2;
+        _rescanPause.Stop();
+        _rescanPause.Interval = TimeSpan.FromMilliseconds(500);
+        _rescanPause.Start();
+    }
 
     async Task AnnounceSoundAsync(bool input)
     {
