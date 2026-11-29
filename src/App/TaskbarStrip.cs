@@ -181,39 +181,73 @@ public sealed class TaskbarStrip : Window
     public event Action? SettingsRequested;
 
     /// <summary>
-    /// Right-click: what can be done with the device under the pointer, then the app's own entries. A plain
-    /// Windows menu, the same kind as the tray icon's: the app's own styled menu closed itself straight away
-    /// here, because the strip never takes focus and that kind of menu cannot be given focus from outside.
+    /// Right-click: what can be done with the device under the pointer, then the app's own entries.
+    /// The strip never takes focus, and a menu opened from a window without focus cannot be closed by clicking
+    /// elsewhere; giving the menu itself focus makes it close at once. So an invisible one-pixel window of the
+    /// app's own is brought to the front first and the menu opens from that, like any ordinary menu. The window
+    /// has no taskbar button, is not in Alt+Tab, and goes away with the menu.
     /// </summary>
     async void ShowMenu(StackPanel? item)
     {
-        var at = System.Windows.Forms.Cursor.Position;
-        _menu?.Dispose();
-        var menu = _menu = new System.Windows.Forms.ContextMenuStrip();
-        if (item?.Tag is string id)
+        string? id = item?.Tag as string;
+        // Bluetooth audio devices can be connected and disconnected on request; other kinds cannot.
+        var dev = id is null || _c.IsConnecting(id) ? null : _c.Devices.FirstOrDefault(d => d.Id == id);
+        bool audio = dev is not null && await _c.CanSwitchAsync(id!);
+
+        _menuHost?.Close();
+        var host = _menuHost = new Window
         {
-            // Bluetooth audio devices can be connected and disconnected on request; other kinds cannot.
-            if (!_c.IsConnecting(id) && _c.Devices.FirstOrDefault(d => d.Id == id) is { } dev && await _c.CanSwitchAsync(id))
+            WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, ShowInTaskbar = false,
+            Topmost = true, Width = 1, Height = 1, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.Manual,
+        };
+        host.SourceInitialized += (_, _) =>
+        {
+            IntPtr h = new WindowInteropHelper(host).Handle;
+            SetWindowLongPtrW(h, -20, new IntPtr(GetWindowLongPtrW(h, -20).ToInt64() | 0x00000080L /* TOOLWINDOW: not in Alt+Tab */));
+            // At the pointer, but just above the taskbar: the menu opens upwards from here, so none of it lies
+            // on the taskbar, where the taskbar and the strip would be drawn over it.
+            var p = System.Windows.Forms.Cursor.Position;
+            int y = p.Y;
+            if (_hookedBar != IntPtr.Zero && GetWindowRect(_hookedBar, out RECT tb) && p.Y >= tb.Top && p.Y < tb.Bottom)
+                y = tb.Top - (int)Math.Round(8 * VisualTreeHelper.GetDpi(this).DpiScaleY);
+            SetWindowPos(h, IntPtr.Zero, p.X, y, 0, 0, 0x0001 | 0x0004 /* NOZORDER */ | 0x0010);
+        };
+
+        var menu = new ContextMenu { PlacementTarget = host, Placement = System.Windows.Controls.Primitives.PlacementMode.Top };
+        if (id is not null)
+        {
+            if (audio)
             {
-                if (dev.Connected) menu.Items.Add("Disconnect", null, (_, _) => _ = _c.TryDisconnectAsync(id));
-                else menu.Items.Add("Connect", null, (_, _) => _ = _c.TryConnectAsync(id));
-                menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+                menu.Items.Add(dev!.Connected
+                    ? MenuEntry("Disconnect", () => _ = _c.TryDisconnectAsync(id))
+                    : MenuEntry("Connect", () => _ = _c.TryConnectAsync(id)));
+                menu.Items.Add(new Separator());
             }
-            menu.Items.Add("Battery history", null, (_, _) => HistoryRequested?.Invoke(id));
-            menu.Items.Add("Rename", null, (_, _) => RenameRequested?.Invoke(id));
-            menu.Items.Add("Unpin from taskbar", null, (_, _) => _c.Change(s => s.For(id).Pinned = false));
-            menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
+            menu.Items.Add(MenuEntry("Battery history", () => HistoryRequested?.Invoke(id)));
+            menu.Items.Add(MenuEntry("Rename", () => RenameRequested?.Invoke(id)));
+            menu.Items.Add(MenuEntry("Unpin from taskbar", () => _c.Change(s => s.For(id).Pinned = false)));
+            menu.Items.Add(new Separator());
         }
-        menu.Items.Add("Open Wireless Device Monitor", null, (_, _) => OpenRequested?.Invoke());
-        menu.Items.Add("Refresh now", null, (_, _) => _ = _c.RefreshAsync());
-        menu.Items.Add("Settings", null, (_, _) => SettingsRequested?.Invoke());
-        if (_menu != menu) return;   // a newer right-click took over while this one was being prepared
-        menu.Show(at, System.Windows.Forms.ToolStripDropDownDirection.AboveRight);
-        // In front, so that a click anywhere else closes it.
-        SetForegroundWindow(menu.Handle);
+        menu.Items.Add(MenuEntry("Open Wireless Device Monitor", () => OpenRequested?.Invoke()));
+        menu.Items.Add(MenuEntry("Refresh now", () => _ = _c.RefreshAsync()));
+        menu.Items.Add(MenuEntry("Settings", () => SettingsRequested?.Invoke()));
+
+        menu.Closed += (_, _) => Dispatcher.BeginInvoke(() => { if (_menuHost == host) _menuHost = null; host.Close(); });
+        host.Deactivated += (_, _) => menu.IsOpen = false;
+        host.Show();
+        host.Activate();
+        SetForegroundWindow(new WindowInteropHelper(host).Handle);
+        menu.IsOpen = true;
     }
 
-    System.Windows.Forms.ContextMenuStrip? _menu;
+    Window? _menuHost;
+
+    static MenuItem MenuEntry(string header, Action action)
+    {
+        var entry = new MenuItem { Header = header };
+        entry.Click += (_, _) => action();
+        return entry;
+    }
 
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
 
