@@ -251,14 +251,13 @@ public sealed class TaskbarStrip : Window
             return row;
         }
 
-        var glyph = PodIcons.ForKind(
-            d?.Kind ?? (lastKind == DeviceKind.Generic && id.StartsWith("LOGI", StringComparison.Ordinal) ? DeviceKind.Mouse : lastKind),
-            fg, glyphSize: 15, shapeHeight: 17);
+        var kind = d?.Kind ?? (lastKind == DeviceKind.Generic && id.StartsWith("LOGI", StringComparison.Ordinal) ? DeviceKind.Mouse : lastKind);
+        var glyph = PodIcons.ForKind(kind, fg, glyphSize: 15, shapeHeight: 17);
         bool connecting = _c.IsConnecting(id);
         Gauge(row, glyph, d is { Connected: true } ? d.Battery : null, fg, placeholder: connecting ? "…" : "–", charging: d is { Connected: true, Charging: true });
         row.ToolTip = Tip(connecting ? $"{name}: connecting…"
-            : d is not { Connected: true } && (d is { SleepsWhenIdle: true } || id.StartsWith("LOGI", StringComparison.Ordinal)) ? $"{name}: asleep or switched off. Move it to wake it."
-            : d is null || !d.Connected ? $"{name}: not connected. Click to try to connect."
+            : d is not { Connected: true } && (d is { SleepsWhenIdle: true } || id.StartsWith("LOGI", StringComparison.Ordinal)) ? $"{name}: asleep or switched off. {(kind == DeviceKind.Keyboard ? "Press a key" : "Move it")} to wake it."
+            : d is null || !d.Connected ? $"{name}: not connected.{(kind is DeviceKind.Headphones or DeviceKind.Earbuds or DeviceKind.Speaker ? " Click to try to connect." : "")}"
             : $"{name}: {Levels.Text(d.Battery)}{(d.Charging ? " (charging)" : "")}");
         return row;
     }
