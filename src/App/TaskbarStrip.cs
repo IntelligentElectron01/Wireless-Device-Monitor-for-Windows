@@ -174,7 +174,7 @@ public sealed class TaskbarStrip : Window
         Place();
     }
 
-    const double PressedScale = 0.86;
+    const double PressedScale = 0.91;
     const int ReleaseMs = 240;
     FrameworkElement? _pressed;
     bool _held;
