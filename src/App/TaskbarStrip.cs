@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using WirelessDeviceMonitor.Core;
 using Microsoft.Win32;
@@ -76,7 +77,11 @@ public sealed class TaskbarStrip : Window
         _pill.Height = 32;
         Content = _pill;
 
-        MouseLeftButtonUp += (_, e) => Clicked?.Invoke(ItemIdAt(e.OriginalSource as DependencyObject));
+        // The item shrinks a little while the button is down, so a click is seen to land at once,
+        // without waiting for the popup at the top of the screen.
+        MouseLeftButtonDown += (_, e) => Press(ItemAt(e.OriginalSource as DependencyObject) ?? (FrameworkElement)_items);
+        MouseLeftButtonUp += (_, e) => { Release(); Clicked?.Invoke(ItemIdAt(e.OriginalSource as DependencyObject)); };
+        MouseLeave += (_, _) => Release();
         SourceInitialized += (_, _) =>
         {
             _hwnd = new WindowInteropHelper(this).Handle;
@@ -165,7 +170,62 @@ public sealed class TaskbarStrip : Window
         _pill.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         if (!Sticky && _pill.DesiredSize.Width > _room)
             Width = _room = Math.Ceiling(_pill.DesiredSize.Width / RoomStep) * RoomStep;
+        CarryPress();
         Place();
+    }
+
+    const double PressedScale = 0.86;
+    const int ReleaseMs = 240;
+    FrameworkElement? _pressed;
+    bool _held;
+    long _releasedAt;
+
+    static ScaleTransform ScaleOf(FrameworkElement e)
+    {
+        if (e.RenderTransform is ScaleTransform s) return s;
+        e.RenderTransformOrigin = new Point(0.5, 0.5);
+        var made = new ScaleTransform(1, 1);
+        e.RenderTransform = made;
+        return made;
+    }
+
+    static void Run(FrameworkElement e, AnimationTimeline a)
+    {
+        var s = ScaleOf(e);
+        s.BeginAnimation(ScaleTransform.ScaleXProperty, a);
+        s.BeginAnimation(ScaleTransform.ScaleYProperty, a);
+    }
+
+    void Press(FrameworkElement item)
+    {
+        _pressed = item; _held = true;
+        Run(item, new DoubleAnimation(PressedScale, TimeSpan.FromMilliseconds(70)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+    }
+
+    void Release()
+    {
+        if (_pressed is null || !_held) return;
+        _held = false; _releasedAt = Environment.TickCount64;
+        // Even the quickest click first reaches the pressed size, so it is always seen.
+        var a = new DoubleAnimationUsingKeyFrames();
+        a.KeyFrames.Add(new LinearDoubleKeyFrame(PressedScale, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(60))));
+        a.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ReleaseMs)), new CubicEase { EasingMode = EasingMode.EaseOut }));
+        Run(_pressed, a);
+    }
+
+    /// <summary>A click usually changes the item (to "connecting…"), which rebuilds it; the press carries on in the new one.</summary>
+    void CarryPress()
+    {
+        if (_pressed is not StackPanel { Tag: string id }) return;
+        long since = Environment.TickCount64 - _releasedAt;
+        if (!_held && since >= ReleaseMs) { _pressed = null; return; }
+        var now = _items.Children.OfType<StackPanel>().FirstOrDefault(r => r.Tag as string == id);
+        if (now is null || ReferenceEquals(now, _pressed)) return;
+        _pressed = now;
+        var s = ScaleOf(now);
+        s.ScaleX = s.ScaleY = PressedScale;
+        if (!_held)
+            Run(now, new DoubleAnimation(PressedScale, 1, TimeSpan.FromMilliseconds(Math.Max(60, ReleaseMs - since))) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
     }
 
     FrameworkElement MakeItem(string id, string name, DeviceReading? d, DeviceKind lastKind, Brush fg)
@@ -278,11 +338,13 @@ public sealed class TaskbarStrip : Window
     }
 
     /// <summary>Which pinned device's item a click landed on.</summary>
-    static string? ItemIdAt(DependencyObject? o)
+    static string? ItemIdAt(DependencyObject? o) => ItemAt(o)?.Tag as string;
+
+    static StackPanel? ItemAt(DependencyObject? o)
     {
         while (o is not null)
         {
-            if (o is StackPanel { Tag: string id }) return id;
+            if (o is StackPanel { Tag: string } item) return item;
             o = o is Visual ? VisualTreeHelper.GetParent(o) : LogicalTreeHelper.GetParent(o);
         }
         return null;
