@@ -180,41 +180,40 @@ public sealed class TaskbarStrip : Window
     public event Action? OpenRequested;
     public event Action? SettingsRequested;
 
-    /// <summary>Right-click: what can be done with the device under the pointer, then the app's own entries.</summary>
+    /// <summary>
+    /// Right-click: what can be done with the device under the pointer, then the app's own entries. A plain
+    /// Windows menu, the same kind as the tray icon's: the app's own styled menu closed itself straight away
+    /// here, because the strip never takes focus and that kind of menu cannot be given focus from outside.
+    /// </summary>
     async void ShowMenu(StackPanel? item)
     {
-        // Placed at the pointer and not anchored to the strip: an anchored menu follows the strip's window, and the
-        // strip slides away with an auto-hide taskbar as soon as the menu comes to the front.
-        var menu = new ContextMenu { Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint };
+        var at = System.Windows.Forms.Cursor.Position;
+        _menu?.Dispose();
+        var menu = _menu = new System.Windows.Forms.ContextMenuStrip();
         if (item?.Tag is string id)
         {
             // Bluetooth audio devices can be connected and disconnected on request; other kinds cannot.
             if (!_c.IsConnecting(id) && _c.Devices.FirstOrDefault(d => d.Id == id) is { } dev && await _c.CanSwitchAsync(id))
             {
-                menu.Items.Add(dev.Connected
-                    ? MenuEntry("Disconnect", () => _ = _c.TryDisconnectAsync(id))
-                    : MenuEntry("Connect", () => _ = _c.TryConnectAsync(id)));
-                menu.Items.Add(new Separator());
+                if (dev.Connected) menu.Items.Add("Disconnect", null, (_, _) => _ = _c.TryDisconnectAsync(id));
+                else menu.Items.Add("Connect", null, (_, _) => _ = _c.TryConnectAsync(id));
+                menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
             }
-            menu.Items.Add(MenuEntry("Battery history", () => HistoryRequested?.Invoke(id)));
-            menu.Items.Add(MenuEntry("Rename", () => RenameRequested?.Invoke(id)));
-            menu.Items.Add(MenuEntry("Unpin from taskbar", () => _c.Change(s => s.For(id).Pinned = false)));
-            menu.Items.Add(new Separator());
+            menu.Items.Add("Battery history", null, (_, _) => HistoryRequested?.Invoke(id));
+            menu.Items.Add("Rename", null, (_, _) => RenameRequested?.Invoke(id));
+            menu.Items.Add("Unpin from taskbar", null, (_, _) => _c.Change(s => s.For(id).Pinned = false));
+            menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
         }
-        menu.Items.Add(MenuEntry("Open Wireless Device Monitor", () => OpenRequested?.Invoke()));
-        menu.Items.Add(MenuEntry("Refresh now", () => _ = _c.RefreshAsync()));
-        menu.Items.Add(MenuEntry("Settings", () => SettingsRequested?.Invoke()));
-        // The strip never takes focus, so the menu is put in front itself; otherwise a click elsewhere would not close it.
-        menu.Opened += (_, _) => { if (PresentationSource.FromVisual(menu) is HwndSource source) SetForegroundWindow(source.Handle); };
-        menu.IsOpen = true;
+        menu.Items.Add("Open Wireless Device Monitor", null, (_, _) => OpenRequested?.Invoke());
+        menu.Items.Add("Refresh now", null, (_, _) => _ = _c.RefreshAsync());
+        menu.Items.Add("Settings", null, (_, _) => SettingsRequested?.Invoke());
+        if (_menu != menu) return;   // a newer right-click took over while this one was being prepared
+        menu.Show(at, System.Windows.Forms.ToolStripDropDownDirection.AboveRight);
+        // In front, so that a click anywhere else closes it.
+        SetForegroundWindow(menu.Handle);
     }
 
-    static MenuItem MenuEntry(string header, Action action)
-    {
-        var entry = new MenuItem { Header = header };
-        entry.Click += (_, _) => action();
-        return entry;
-    }
+    System.Windows.Forms.ContextMenuStrip? _menu;
 
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
 
