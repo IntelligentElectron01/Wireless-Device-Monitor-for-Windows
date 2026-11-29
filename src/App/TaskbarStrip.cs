@@ -82,6 +82,7 @@ public sealed class TaskbarStrip : Window
         MouseLeftButtonDown += (_, e) => Press(ItemAt(e.OriginalSource as DependencyObject) ?? (FrameworkElement)_items);
         MouseLeftButtonUp += (_, e) => { Release(); Clicked?.Invoke(ItemIdAt(e.OriginalSource as DependencyObject)); };
         MouseLeave += (_, _) => Release();
+        MouseRightButtonUp += (_, e) => { ShowMenu(ItemAt(e.OriginalSource as DependencyObject)); e.Handled = true; };
         SourceInitialized += (_, _) =>
         {
             _hwnd = new WindowInteropHelper(this).Handle;
@@ -173,6 +174,43 @@ public sealed class TaskbarStrip : Window
         CarryPress();
         Place();
     }
+
+    public event Action<string>? HistoryRequested;
+    public event Action<string>? RenameRequested;
+    public event Action? OpenRequested;
+    public event Action? SettingsRequested;
+
+    /// <summary>Right-click: what can be done with the device under the pointer, then the app's own entries.</summary>
+    void ShowMenu(StackPanel? item)
+    {
+        var menu = new ContextMenu
+        {
+            PlacementTarget = item ?? (UIElement)_pill,
+            Placement = System.Windows.Controls.Primitives.PlacementMode.Top, VerticalOffset = -10,
+        };
+        if (item?.Tag is string id)
+        {
+            menu.Items.Add(MenuEntry("Battery history", () => HistoryRequested?.Invoke(id)));
+            menu.Items.Add(MenuEntry("Rename", () => RenameRequested?.Invoke(id)));
+            menu.Items.Add(MenuEntry("Unpin from taskbar", () => _c.Change(s => s.For(id).Pinned = false)));
+            menu.Items.Add(new Separator());
+        }
+        menu.Items.Add(MenuEntry("Open Wireless Device Monitor", () => OpenRequested?.Invoke()));
+        menu.Items.Add(MenuEntry("Refresh now", () => _ = _c.RefreshAsync()));
+        menu.Items.Add(MenuEntry("Settings", () => SettingsRequested?.Invoke()));
+        // The strip never takes focus, so the menu is put in front itself; otherwise a click elsewhere would not close it.
+        menu.Opened += (_, _) => { if (PresentationSource.FromVisual(menu) is HwndSource source) SetForegroundWindow(source.Handle); };
+        menu.IsOpen = true;
+    }
+
+    static MenuItem MenuEntry(string header, Action action)
+    {
+        var entry = new MenuItem { Header = header };
+        entry.Click += (_, _) => action();
+        return entry;
+    }
+
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
 
     const double PressedScale = 0.95;
     const int ReleaseMs = 240;

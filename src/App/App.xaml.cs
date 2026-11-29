@@ -233,6 +233,10 @@ public partial class App : Application
             bool handled = id is not null && (_c!.NeedsConnect(id) ? await _c.TryConnectAsync(id) : await _c.TrySwitchOutputAsync(id));
             if (!handled) _flyout?.Toggle();
         };
+        _strip.HistoryRequested += ShowHistory;
+        _strip.RenameRequested += id => new RenameWindow(_c!, id).Show();
+        _strip.OpenRequested += () => _flyout?.ShowFlyout();
+        _strip.SettingsRequested += () => { _flyout?.ShowFlyout(); _flyout?.ShowSettings(true); };
         _strip.Closed += async (_, _) =>
         {
             if (_quitting) return;
