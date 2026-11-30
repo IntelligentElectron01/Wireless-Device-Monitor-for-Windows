@@ -136,6 +136,14 @@ public sealed class TaskbarStrip : Window
 
     void OnDisplayChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(() => Nudge(10));
 
+    // Moving between screens with different scaling (a wide monitor and the laptop screen) resizes the window
+    // after it has been placed; place it again for its new size.
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        Dispatcher.BeginInvoke(() => { if (!_gliding) Place(); }, DispatcherPriority.Background);
+    }
+
     public void Rebuild()
     {
         var s = _c.Settings;
@@ -170,7 +178,10 @@ public sealed class TaskbarStrip : Window
         // Only if the pill has outgrown the window is the window widened, a whole step at a time, so this is rare.
         _pill.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         if (!Sticky && _pill.DesiredSize.Width > _room)
+        {
             Width = _room = Math.Ceiling(_pill.DesiredSize.Width / RoomStep) * RoomStep;
+            UpdateLayout();   // so the window is its new size on screen before it is placed
+        }
         CarryPress();
         Place();
     }
@@ -468,7 +479,12 @@ public sealed class TaskbarStrip : Window
         if (!_gliding && GetWindow(_hwnd, 4 /* owner */) != bar) SetWindowLongPtrW(_hwnd, -8 /* owner */, bar);
 
         double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
-        int w = (int)Math.Ceiling(_room * scale), h = (int)Math.Ceiling(ActualHeight * scale);
+        // Use the window's real size on screen. Working it out from the scale went wrong whenever the scale WPF
+        // reported was stale (after sleep, a screen change, or starting off screen): the window came out narrower
+        // than calculated, so its right edge, and the pill with it, landed well short of the tray.
+        int w, h;
+        if (GetWindowRect(_hwnd, out RECT me) && me.Right > me.Left && me.Bottom > me.Top) { w = me.Right - me.Left; h = me.Bottom - me.Top; }
+        else { w = (int)Math.Ceiling(_room * scale); h = (int)Math.Ceiling(ActualHeight * scale); }
         IntPtr tray = _tray = FindWindowExW(bar, IntPtr.Zero, "TrayNotifyWnd", null);
         int rightEdge = tray != IntPtr.Zero && GetWindowRect(tray, out RECT tr) && tr.Left > tb.Left ? tr.Left : tb.Right - (int)(280 * scale);
         // The window's right edge sits just left of the tray; the pill is drawn against that edge.
@@ -634,7 +650,8 @@ public sealed class TaskbarStrip : Window
         if (bar == IntPtr.Zero || !GetWindowRect(bar, out RECT tb) || _lastX is int.MinValue or -32000) return;
         var screen = System.Windows.Forms.Screen.FromHandle(bar).Bounds;
         int barH = tb.Bottom - tb.Top, x = _lastX;
-        int offset = (barH - (int)Math.Ceiling(ActualHeight * VisualTreeHelper.GetDpi(this).DpiScaleX)) / 2;
+        int stripH = GetWindowRect(hwnd, out RECT me) && me.Bottom > me.Top ? me.Bottom - me.Top : (int)Math.Ceiling(ActualHeight * VisualTreeHelper.GetDpi(this).DpiScaleX);
+        int offset = (barH - stripH) / 2;
         int shownTop = screen.Bottom - barH, hiddenTop = screen.Bottom - 2;
         int startTop = _lastY - offset;   // where the taskbar was when the strip was last placed
         _gliding = true;
