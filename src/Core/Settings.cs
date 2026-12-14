@@ -69,19 +69,40 @@ public static class JsonFile
 
     public static T Load<T>(string path) where T : new()
     {
-        try
-        {
-            if (File.Exists(path))
-            {
-                var v = JsonSerializer.Deserialize<T>(File.ReadAllText(path), Opt);
-                if (v is not null) return v;
-            }
-        }
-        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
+        // No file at all is a fresh start (or the user deleted it to reset): defaults, not an older copy.
+        if (!File.Exists(path)) return new T();
+        var outcome = TryRead<T>(path, out var v);
+        if (outcome == ReadOutcome.Ok) return v!;
+        if (outcome == ReadOutcome.Corrupt)
         {
             try { File.Copy(path, path + ".bad", overwrite: true); } catch { /* keeping a copy is best-effort */ }
         }
+        // The copy kept from the save before: after a power cut the newest file can be empty or cut short.
+        if (TryRead<T>(path + ".bak", out var previous) == ReadOutcome.Ok) return previous!;
         return new T();
+    }
+
+    enum ReadOutcome { Ok, Missing, Corrupt, Unreadable }
+
+    static ReadOutcome TryRead<T>(string path, out T? value)
+    {
+        value = default;
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                if (!File.Exists(path)) return ReadOutcome.Missing;
+                value = JsonSerializer.Deserialize<T>(File.ReadAllText(path), Opt);
+                return value is null ? ReadOutcome.Corrupt : ReadOutcome.Ok;
+            }
+            catch (Exception e) when (e is JsonException or NotSupportedException) { return ReadOutcome.Corrupt; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Briefly held by another program (a backup or virus scan): try again before giving up.
+                if (attempt >= 4) return ReadOutcome.Unreadable;
+                Thread.Sleep(100);
+            }
+        }
     }
 
     public static bool Save<T>(string path, T value)
@@ -90,8 +111,15 @@ public static class JsonFile
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             var tmp = path + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(value, Opt));
-            File.Move(tmp, path, overwrite: true);
+            // Written in full and forced onto the disk before it replaces the old file, so a crash or power cut
+            // leaves either the old file or the new one, never a half-written one. The old one is kept as .bak.
+            using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(f, value, Opt);
+                f.Flush(flushToDisk: true);
+            }
+            if (File.Exists(path)) File.Replace(tmp, path, path + ".bak", ignoreMetadataErrors: true);
+            else File.Move(tmp, path);
             return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

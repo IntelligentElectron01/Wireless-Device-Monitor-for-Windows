@@ -121,6 +121,10 @@ public sealed class PodsTracker
     public static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(20);
 
     readonly Dictionary<int, (PodLevels Levels, DateTime At)> _current = new();
+    // When each part's level was last actually heard. A level carried forward from an earlier broadcast (a bud
+    // in its case, or out of range) is dropped once it is older than MaxAge, even while the other bud keeps
+    // broadcasting, so an old level is never shown as current for hours.
+    readonly Dictionary<int, (DateTime Left, DateTime Right, DateTime Case)> _heardAt = new();
 
     /// <summary>Feeds in one listening burst. Returns true if anything changed.</summary>
     public bool Update(IEnumerable<(PodLevels Levels, int Rssi)> heard, DateTime utcNow)
@@ -131,12 +135,17 @@ public sealed class PodsTracker
             // Same model heard several times: the strongest signal is the closest pair; of its broadcasts, the latest.
             int strongest = g.Max(h => h.Rssi);
             var best = g.Last(h => h.Rssi >= strongest - 6).Levels;
-            if (_current.TryGetValue(g.Key, out var old) && utcNow - old.At < MaxAge)
-                best = best with   // a bud in the closed case reports nothing; keep its last known value
+            _heardAt.TryGetValue(g.Key, out var at);
+            if (best.Left is not null) at.Left = utcNow;
+            if (best.Right is not null) at.Right = utcNow;
+            if (best.Case is not null) at.Case = utcNow;
+            _heardAt[g.Key] = at;
+            if (_current.TryGetValue(g.Key, out var old))
+                best = best with   // a bud in the closed case reports nothing; keep its last known value for a while
                 {
-                    Left = best.Left ?? old.Levels.Left,
-                    Right = best.Right ?? old.Levels.Right,
-                    Case = best.Case ?? old.Levels.Case,
+                    Left = best.Left ?? (utcNow - at.Left < MaxAge ? old.Levels.Left : null),
+                    Right = best.Right ?? (utcNow - at.Right < MaxAge ? old.Levels.Right : null),
+                    Case = best.Case ?? (utcNow - at.Case < MaxAge ? old.Levels.Case : null),
                 };
             if (!_current.TryGetValue(g.Key, out var prev) || prev.Levels != best) changed = true;
             _current[g.Key] = (best, utcNow);

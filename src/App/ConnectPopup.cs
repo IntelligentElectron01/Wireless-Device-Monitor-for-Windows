@@ -20,7 +20,13 @@ public enum PopupKind { Connected, LowBattery, Output, Input }
 /// </summary>
 public sealed class ConnectPopup : Window
 {
-    static readonly Queue<(DeviceReading Device, PopupKind Kind, string? Glyph)> Waiting = new();
+    static readonly Queue<(DeviceReading Device, PopupKind Kind, string? Glyph, DateTime At)> Waiting = new();
+
+    /// <summary>How long a pill may wait behind others before it is out of date and left out.</summary>
+    static readonly TimeSpan WaitLimit = TimeSpan.FromSeconds(20);
+
+    /// <summary>A waiting low-battery pill could not be shown (a full-screen app came up, or it waited too long); the app sends it to Windows' notifications instead.</summary>
+    public static event Action<DeviceReading>? LowBatteryHeldBack;
     static ConnectPopup? _open;
     static (string Id, DateTime At) _lastConnected;
 
@@ -58,7 +64,7 @@ public sealed class ConnectPopup : Window
                     Waiting.Clear();
                     foreach (var w in keep) Waiting.Enqueue(w);
                 }
-                Waiting.Enqueue((d, kind, glyph));
+                Waiting.Enqueue((d, kind, glyph, DateTime.UtcNow));
             }
             return true;
         }
@@ -129,10 +135,12 @@ public sealed class ConnectPopup : Window
         if (sameScreenAs != IntPtr.Zero && MonitorFromWindow(sameScreenAs, 2) != screen) return false;
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         if (!GetWindowRect(front, out var w) || !GetMonitorInfoW(screen, ref info)) return false;
-        // Exactly the screen's size. An ordinary maximised window is a few pixels larger on every side (its hidden
-        // border), which is how it is told apart, including on a PC whose taskbar auto-hides.
+        // The whole screen (see StripRules.CoversScreen for how an ordinary maximised window is told apart,
+        // including on a PC whose taskbar auto-hides).
         var m = info.Monitor;
-        if (w.Left != m.Left || w.Top != m.Top || w.Right != m.Right || w.Bottom != m.Bottom) return false;
+        long style = GetWindowLongPtrW(front, -16 /* style */).ToInt64();
+        bool titleBar = (style & 0x00C00000L /* caption */) == 0x00C00000L, maximised = (style & 0x01000000L /* maximised */) != 0;
+        if (!StripRules.CoversScreen(w.Left, w.Top, w.Right, w.Bottom, m.Left, m.Top, m.Right, m.Bottom, titleBar, maximised)) return false;
         // Start, Search, the notification centre and the lock screen also use a window the size of the screen,
         // mostly see-through, and its class name differs between Windows versions. Whatever it is called, a
         // window that belongs to Windows' own shell is not an app covering the screen.
@@ -275,9 +283,22 @@ public sealed class ConnectPopup : Window
             _hold.Stop();
             _c.Updated -= Refresh;
             _open = null;
-            if (Waiting.TryDequeue(out var next)) Announce(_c, next.Device, next.Kind, next.Glyph);
+            ShowNextWaiting(_c);
             if (_open is null) AllClosed?.Invoke();
         };
+    }
+
+    /// <summary>
+    /// Shows the next waiting pill that is still worth showing. One that can no longer be shown is not lost
+    /// silently: a low battery warning goes to Windows' notifications instead, as it would have straight away.
+    /// </summary>
+    static void ShowNextWaiting(AppController c)
+    {
+        while (_open is null && Waiting.TryDequeue(out var next))
+        {
+            bool shown = DateTime.UtcNow - next.At <= WaitLimit && Announce(c, next.Device, next.Kind, next.Glyph);
+            if (!shown && next.Kind == PopupKind.LowBattery) LowBatteryHeldBack?.Invoke(next.Device);
+        }
     }
 
     bool _centring;

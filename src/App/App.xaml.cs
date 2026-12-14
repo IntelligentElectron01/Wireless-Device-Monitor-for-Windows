@@ -58,6 +58,9 @@ public partial class App : Application
             _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + instance + ".Show");
             if (!first)
             {
+                // This copy was just started by the user, so it may hand the right to come to the front on to the
+                // running copy; without that the running copy's panel opens without focus.
+                AllowSetForegroundWindow(-1);
                 _showSignal.Set(); // ask the running copy to open its flyout, then leave
                 Shutdown();
                 return;
@@ -145,7 +148,7 @@ public partial class App : Application
         _tray.ExitRequested += Quit;
         _flyout.ExitRequested += Quit;
         _flyout.HistoryRequested += ShowHistory;
-        _flyout.RenameRequested += id => new RenameWindow(_c, id).Show();
+        _flyout.RenameRequested += ShowRename;
         _c.AlertRaised += a =>
         {
             // Low battery drops down as a pill. If a full-screen app is in front it goes to Windows' own
@@ -155,6 +158,8 @@ public partial class App : Application
             _tray.ShowAlert(a);
         };
         _c.DeviceConnected += d => ConnectPopup.Announce(_c, d);
+        ConnectPopup.LowBatteryHeldBack += d => _tray.ShowAlert(new Alert(AlertKind.LowBattery, d.Id,
+            $"{_c.NameOf(d)} battery low", d.Battery is int level ? $"{level}% remaining." : "Battery low."));
         // A pill for every change of sound output or microphone, however it was changed (the strip, Windows' own
         // sound menu, a device connecting or leaving). Windows reports the change; nothing is polled.
         if (!demo)
@@ -168,8 +173,10 @@ public partial class App : Application
                 // The battery level can arrive a little after the connection itself.
                 if (--_rescansLeft > 0) { _rescanPause.Interval = TimeSpan.FromSeconds(3); _rescanPause.Start(); }
             };
-            Task.Run(() =>
+            _ = Task.Run(() =>
             {
+              try
+              {
                 _lastOutput = BluetoothConnector.CurrentOutput();
                 _lastInput = BluetoothConnector.CurrentInput();
                 // Windows reports one change several times over; wait for it to settle, then look once.
@@ -179,7 +186,9 @@ public partial class App : Application
                     pause.Stop(); pause.Start();
                     RescanSoon();
                 }), () => Dispatcher.BeginInvoke(RescanSoon));
-                if (!watching) Dispatcher.BeginInvoke(() => _c.OutputSwitched += d => ConnectPopup.Announce(_c, d, PopupKind.Output));
+                if (!watching) Dispatcher.BeginInvoke(() => _c.OutputSwitched += d => { if (_c.Settings.OutputPopup) ConnectPopup.Announce(_c, d, PopupKind.Output); });
+              }
+              catch (Exception ex) { _c.Log(ex); }   // the sound pills then stay off; everything else works
             });
         }
         if (demo && args.Contains("--popup-test"))
@@ -187,7 +196,7 @@ public partial class App : Application
             // Developer helper: disconnect and reconnect two made-up devices so the popup can be watched, then show
             // the other two kinds. Frame timing of each drop-down is written next to the demo settings.
             ConnectPopup.FrameReport = line => File.AppendAllText(Path.Combine(dataDir, "frames.txt"), line + Environment.NewLine);
-            Dispatcher.BeginInvoke(async () =>
+            _ = Dispatcher.BeginInvoke(async () =>
             {
                 string[] ids = ["DEMO00000005", "DEMO00000003"];
                 await Task.Delay(2500);
@@ -242,16 +251,49 @@ public partial class App : Application
             if (!handled) _flyout?.Toggle();
         };
         _strip.HistoryRequested += ShowHistory;
-        _strip.RenameRequested += id => new RenameWindow(_c!, id).Show();
+        _strip.RenameRequested += ShowRename;
         _strip.OpenRequested += () => _flyout?.ShowFlyout();
         _strip.SettingsRequested += () => { _flyout?.ShowFlyout(); _flyout?.ShowSettings(true); };
-        _strip.Closed += async (_, _) =>
+        var strip = _strip;
+        strip.Closed += async (_, _) =>
         {
-            if (_quitting) return;
+            if (_quitting || _strip != strip) return;
+            _c!.Log(new InvalidOperationException("Taskbar strip closed by Windows; rebuilding it"));
             await Task.Delay(3000);
-            if (!_quitting) CreateStrip();
+            if (!_quitting && _strip == strip) CreateStrip();
         };
+        if (!_stripCheck.IsEnabled)
+        {
+            // A strip whose window has gone, by whatever route, is rebuilt; the reason goes to the log.
+            _stripCheck.Tick += (_, _) =>
+            {
+                if (_quitting || _strip is not { } s) return;
+                if (s.Problem() is { } problem)
+                {
+                    // At most a few rebuilds an hour: if something keeps breaking it, rebuilding again and again
+                    // would not help and would only fill the log.
+                    _stripRebuilds.RemoveAll(t => DateTime.UtcNow - t > TimeSpan.FromHours(1));
+                    if (_stripRebuilds.Count >= 3) return;
+                    _stripRebuilds.Add(DateTime.UtcNow);
+                    _c!.Log(new InvalidOperationException("Taskbar strip rebuilt: " + problem));
+                    _strip = null;
+                    try { s.Close(); } catch (InvalidOperationException) { }
+                    CreateStrip();
+                }
+                else if (s.LongAbsence() is { } why && why != _loggedAbsence)
+                {
+                    _loggedAbsence = why;
+                    _c!.Log(new InvalidOperationException("Taskbar strip held off the taskbar for over a minute: " + why));
+                }
+                else if (s.LongAbsence() is null) _loggedAbsence = null;
+            };
+            _stripCheck.Start();
+        }
     }
+
+    readonly DispatcherTimer _stripCheck = new() { Interval = TimeSpan.FromSeconds(10) };
+    string? _loggedAbsence;
+    readonly List<DateTime> _stripRebuilds = new();
 
     readonly DispatcherTimer _outputPause = new() { Interval = TimeSpan.FromMilliseconds(400) };
     readonly DispatcherTimer _inputPause = new() { Interval = TimeSpan.FromMilliseconds(400) };
@@ -306,12 +348,31 @@ public partial class App : Application
 
     void ShowHistory(string id)
     {
-        if (_historyWindows.TryGetValue(id, out var existing)) { existing.Activate(); return; }
+        if (_historyWindows.TryGetValue(id, out var existing)) { Raise(existing); return; }
         var w = new HistoryWindow(_c!, id);
         _historyWindows[id] = w;
         w.Closed += (_, _) => { _historyWindows.Remove(id); ScheduleTrim(); };
         w.Show();
-        w.Activate();
+        FrontWindow.Bring(w);
+    }
+
+    readonly Dictionary<string, RenameWindow> _renameWindows = new();
+
+    /// <summary>One rename window per device: asking again brings the open one forward instead of stacking a second.</summary>
+    void ShowRename(string id)
+    {
+        if (_renameWindows.TryGetValue(id, out var existing)) { Raise(existing); return; }
+        var w = new RenameWindow(_c!, id);
+        _renameWindows[id] = w;
+        w.Closed += (_, _) => _renameWindows.Remove(id);
+        w.Show();
+        FrontWindow.Bring(w);
+    }
+
+    static void Raise(Window w)
+    {
+        if (w.WindowState == WindowState.Minimized) w.WindowState = WindowState.Normal;
+        FrontWindow.Bring(w);
     }
 
     // ---- memory: after the UI has been used, hand unused RAM back to Windows -------------------
@@ -332,6 +393,8 @@ public partial class App : Application
     static extern bool SetProcessWorkingSetSize(IntPtr process, nint min, nint max);
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
     static extern IntPtr GetCurrentProcess();
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool AllowSetForegroundWindow(int processId);
 
     void Quit()
     {

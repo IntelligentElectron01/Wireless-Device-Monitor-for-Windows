@@ -89,6 +89,8 @@ public sealed class TaskbarStrip : Window
             // Never take keyboard focus and stay out of Alt+Tab.
             long ex = GetWindowLongPtrW(_hwnd, -20).ToInt64();
             SetWindowLongPtrW(_hwnd, -20, new IntPtr(ex | 0x08000000L /* NOACTIVATE */ | 0x00000080L /* TOOLWINDOW */));
+            HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
+            RegisterForFullScreenNews();
         };
         _onExplorerMoved = (_, evt, hwnd, idObject, _, _, time) =>
         {
@@ -98,7 +100,7 @@ public sealed class TaskbarStrip : Window
             {
                 if (_hookedBar != IntPtr.Zero && GetWindowRect(_hookedBar, out RECT tb))
                 {
-                    if (Covered(_hookedBar, tb)) Park();
+                    if (StepAside(_hookedBar, tb)) Park();
                     else if (_lastX == -32000) Place(false);   // the app that covered the taskbar has gone: back at once
                 }
                 Nudge(10);
@@ -116,7 +118,7 @@ public sealed class TaskbarStrip : Window
         {
             if (BarLifted()) BringToFront();
             // Windows may take a moment to put a full-screen app above the taskbar, so keep checking for a bit.
-            if (_hookedBar != IntPtr.Zero && GetWindowRect(_hookedBar, out RECT tb) && Covered(_hookedBar, tb)) Park();
+            if (_hookedBar != IntPtr.Zero && GetWindowRect(_hookedBar, out RECT tb) && StepAside(_hookedBar, tb)) Park();
             if (--_raisesLeft > 0 || _gliding) return;
             _raise.Stop(); Place();
         };
@@ -127,6 +129,8 @@ public sealed class TaskbarStrip : Window
         Theme.Changed += Rebuild;
         Closed += (_, _) =>
         {
+            IsClosed = true;
+            UnregisterForFullScreenNews();
             _timer.Stop(); _raise.Stop(); Unhook();
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
             _c.Updated -= Rebuild; Theme.Changed -= Rebuild;
@@ -201,6 +205,7 @@ public sealed class TaskbarStrip : Window
     async void ShowMenu(StackPanel? item)
     {
         string? id = item?.Tag as string;
+        var pointer = System.Windows.Forms.Cursor.Position;   // where the click was, before any waiting below
         // Bluetooth audio devices can be connected and disconnected on request; other kinds cannot.
         var dev = id is null || _c.IsConnecting(id) ? null : _c.Devices.FirstOrDefault(d => d.Id == id);
         bool audio = dev is not null && await _c.CanSwitchAsync(id!);
@@ -217,7 +222,7 @@ public sealed class TaskbarStrip : Window
             SetWindowLongPtrW(h, -20, new IntPtr(GetWindowLongPtrW(h, -20).ToInt64() | 0x00000080L /* TOOLWINDOW: not in Alt+Tab */));
             // At the pointer, but just above the taskbar: the menu opens upwards from here, so none of it lies
             // on the taskbar, where the taskbar and the strip would be drawn over it.
-            var p = System.Windows.Forms.Cursor.Position;
+            var p = pointer;
             int y = p.Y;
             if (_hookedBar != IntPtr.Zero && GetWindowRect(_hookedBar, out RECT tb) && p.Y >= tb.Top && p.Y < tb.Bottom)
                 y = tb.Top - (int)Math.Round(8 * VisualTreeHelper.GetDpi(this).DpiScaleY);
@@ -457,18 +462,18 @@ public sealed class TaskbarStrip : Window
         if (!_wanted) { SetAvailable(true); Unhook(); HideStrip(); return; }
 
         IntPtr bar = FindWindowW("Shell_TrayWnd", null);
-        if (bar == IntPtr.Zero || !GetWindowRect(bar, out RECT tb)) { SetAvailable(false); Unhook(); HideStrip(); return; }
+        if (bar == IntPtr.Zero || !GetWindowRect(bar, out RECT tb)) { NotShown("no taskbar found"); SetAvailable(false); Unhook(); HideStrip(); return; }
         int barW = tb.Right - tb.Left, barH = tb.Bottom - tb.Top;
-        if (barH > barW) { SetAvailable(false); Unhook(); HideStrip(); return; } // vertical taskbar: fall back to tray icons
+        if (barH > barW) { NotShown("the taskbar is vertical (tray icons are used instead)"); SetAvailable(false); Unhook(); HideStrip(); return; } // vertical taskbar: fall back to tray icons
         SetAvailable(true);
         Hook(bar);
 
         // The strip belongs to the taskbar: wherever the taskbar is, on screen or slid away, the strip is on it.
-        // The one exception is a full-screen app lying on top of a taskbar that is still up. The strip is always
-        // on top, so it would be left floating over that app; only then does it step aside. (While the taskbar
-        // is slid away the strip is off screen with it and stays attached, ready to slide back in with it.)
-        if (Covered(bar, tb)
-            || (!IsAutoHide() && SHQueryUserNotificationState(out int state) == 0 && state is 2 or 3 or 4)) { Park(); return; }
+        // The exception is a full-screen app in front (see StepAside): the strip is always on top, so it would be
+        // left floating over a game or video; then it steps aside. (While the taskbar is slid away and Windows
+        // reports no full-screen app, the strip is off screen with it, ready to slide back in with it.)
+        if (StepAside(bar, tb)
+            || (!IsAutoHide() && SHQueryUserNotificationState(out int state) == 0 && state is 2 or 3 or 4)) { NotShown("a full-screen app is in front"); Park(); return; }
 
         // The strip is never hidden while wanted (hiding and re-showing a window blinks); it rides along with the
         // taskbar, off the edge of the screen and back.
@@ -491,6 +496,7 @@ public sealed class TaskbarStrip : Window
         int x = rightEdge - w - (int)(8 * scale);
         int y = (int)Math.Round(barTopOverride ?? tb.Top) + (barH - h) / 2;
         if (_gliding) return;   // the glide thread owns the position while the taskbar is moving
+        _notShownSince = 0; _notShownWhy = null;
         if (!raise && x == _lastX && y == _lastY) return;
         _lastX = x; _lastY = y;
         // While gliding, only move: re-ordering windows involves Explorer, which is busy animating the taskbar and
@@ -527,7 +533,7 @@ public sealed class TaskbarStrip : Window
             Dispatcher.BeginInvoke(() =>
             {
                 StartGlide();
-                if (_hookedBar != IntPtr.Zero && GetWindowRect(_hookedBar, out RECT tb)) Covered(_hookedBar, tb);
+                if (_hookedBar != IntPtr.Zero && GetWindowRect(_hookedBar, out RECT tb)) StepAside(_hookedBar, tb);
                 BarLifted();
             });
         }) { IsBackground = true, Name = "strip-rehearsal", Priority = ThreadPriority.BelowNormal }.Start();
@@ -536,15 +542,103 @@ public sealed class TaskbarStrip : Window
     int _raisesLeft;
     IntPtr _tray;
 
-    /// <summary>True while a full-screen app is lying on top of a taskbar that is on screen.</summary>
-    static bool Covered(IntPtr bar, RECT tb)
+    /// <summary>True while a full-screen app in front means the strip must not show (see StripRules.ShouldStepAside).</summary>
+    bool StepAside(IntPtr bar, RECT tb)
     {
         IntPtr app = ConnectPopup.FullScreenWindowInFront(bar);
         if (app == IntPtr.Zero) return false;
         var screen = System.Windows.Forms.Screen.FromHandle(bar).Bounds;
         int shown = Math.Min(tb.Bottom, screen.Bottom) - Math.Max(tb.Top, screen.Top);
-        return StripRules.ShouldStepAside(barOnScreen: shown * 2 >= tb.Bottom - tb.Top, barAboveApp: IsAbove(bar, app));
+        bool windowsSays = _fullScreenReported || (SHQueryUserNotificationState(out int state) == 0 && state == 3 /* exclusive full-screen game */);
+        return StripRules.ShouldStepAside(barOnScreen: shown * 2 >= tb.Bottom - tb.Top, barAboveApp: IsAbove(bar, app), windowsSays);
     }
+
+    // ---- Windows' own news of full-screen apps ---------------------------------------------------------
+    //
+    // The taskbar gets out of the way of a full-screen app because Windows tells it one has opened on its
+    // screen. Any program can ask for the same news by registering as a (zero-size) "app bar"; nothing is
+    // reserved on screen and no setting changes. The strip follows that news, so it hides for exactly the apps
+    // the taskbar hides for, whatever size or kind of window the game uses.
+
+    static readonly uint AppBarMessage = RegisterWindowMessageW("WirelessDeviceMonitor.FullScreenNews");
+    static readonly uint TaskbarCreated = RegisterWindowMessageW("TaskbarCreated");
+    bool _appBarRegistered;
+    volatile bool _fullScreenReported;
+
+    void RegisterForFullScreenNews()
+    {
+        if (_hwnd == IntPtr.Zero || _appBarRegistered) return;
+        var d = new APPBARDATA { cbSize = (uint)Marshal.SizeOf<APPBARDATA>(), hWnd = _hwnd, uCallbackMessage = AppBarMessage };
+        _appBarRegistered = SHAppBarMessage(0 /* new */, ref d) != UIntPtr.Zero;
+        Trace?.Invoke($"full-screen news registered: {_appBarRegistered}");
+    }
+
+    void UnregisterForFullScreenNews()
+    {
+        if (!_appBarRegistered || _hwnd == IntPtr.Zero) return;
+        var d = new APPBARDATA { cbSize = (uint)Marshal.SizeOf<APPBARDATA>(), hWnd = _hwnd };
+        SHAppBarMessage(1 /* remove */, ref d);
+        _appBarRegistered = false;
+    }
+
+    IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == AppBarMessage && AppBarMessage != 0)
+        {
+            switch (wParam.ToInt64())
+            {
+                case 2: // a full-screen app opened (lParam non-zero) or closed on the strip's screen
+                    _fullScreenReported = lParam != IntPtr.Zero;
+                    Trace?.Invoke($"Windows reports full-screen app: {_fullScreenReported}");
+                    Dispatcher.BeginInvoke(() => { if (!_gliding) Place(false); });
+                    break;
+                case 0: // the taskbar's auto-hide or always-on-top setting changed
+                    s_autoHideAsked = 1;   // ask again at the next placement
+                    Dispatcher.BeginInvoke(() => Nudge(3));
+                    break;
+            }
+            handled = true;
+        }
+        else if (msg == TaskbarCreated && TaskbarCreated != 0)
+        {
+            // Explorer restarted: the old taskbar and every app bar registration are gone.
+            Trace?.Invoke("taskbar created");
+            _appBarRegistered = false;
+            _fullScreenReported = false;
+            RegisterForFullScreenNews();
+            Dispatcher.BeginInvoke(() => { Unhook(); _lastX = int.MinValue; Nudge(10); });
+        }
+        return IntPtr.Zero;
+    }
+
+    // ---- staying alive ------------------------------------------------------------------------------
+
+    /// <summary>Set once the window has closed; the app then builds a new strip.</summary>
+    public bool IsClosed { get; private set; }
+
+    long _notShownSince;
+    string? _notShownWhy;
+
+    void NotShown(string why) { if (_notShownSince == 0) _notShownSince = Environment.TickCount64; _notShownWhy = why; }
+
+    /// <summary>
+    /// What is wrong with the strip, or null if nothing is: it should be on the taskbar but its window is gone,
+    /// or it has been held off the taskbar for a long time. Checked by the app every few seconds, which then
+    /// rebuilds the strip and writes the reason to the log.
+    /// </summary>
+    public string? Problem()
+    {
+        if (IsClosed || Sticky || !_wanted) return null;
+        if (_hwnd != IntPtr.Zero && !IsWindow(_hwnd)) return "the strip's window was destroyed";
+        if (_hwnd == IntPtr.Zero && _notShownSince == 0 && Environment.TickCount64 - _created > 60_000) return "the strip was never shown";
+        return null;
+    }
+
+    /// <summary>For the log: why the strip is off the taskbar right now, if it has been for over a minute.</summary>
+    public string? LongAbsence() =>
+        _notShownSince != 0 && Environment.TickCount64 - _notShownSince > 60_000 ? _notShownWhy : null;
+
+    readonly long _created = Environment.TickCount64;
 
     /// <summary>Whether one window is stacked above another.</summary>
     static bool IsAbove(IntPtr upper, IntPtr lower)
@@ -807,6 +901,8 @@ public sealed class TaskbarStrip : Window
     [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint msg, ref APPBARDATA data);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterWindowMessageW(string name);
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
     [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
     [DllImport("dwmapi.dll")] static extern int DwmFlush();
 }

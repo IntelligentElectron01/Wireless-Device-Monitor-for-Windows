@@ -37,7 +37,7 @@ public sealed class AppController
     public bool StripAvailable
     {
         get => _stripAvailable;
-        set { if (_stripAvailable == value) return; _stripAvailable = value; Updated?.Invoke(); }
+        set { if (_stripAvailable == value) return; _stripAvailable = value; NotifyUpdated(); }
     }
     bool _stripAvailable = true;
 
@@ -83,7 +83,7 @@ public sealed class AppController
             Log(e);
         }
         finally { _scanning = false; }
-        Updated?.Invoke();
+        NotifyUpdated();
     }
 
     /// <summary>
@@ -111,7 +111,7 @@ public sealed class AppController
             if (_podsTracker.Update(heard, _lastListen))
             {
                 Apply(_raw);
-                Updated?.Invoke();
+                NotifyUpdated();
             }
         }
         catch (Exception e) { Log(e); }
@@ -144,8 +144,10 @@ public sealed class AppController
         History.Prune(now);
         History.SaveIfDirty();
         if (settingsChanged) Save();
-        foreach (var a in _alerts.Evaluate(list, Settings)) AlertRaised?.Invoke(a);
-        foreach (var d in _connects.Evaluate(list, Settings)) DeviceConnected?.Invoke(d);
+        // A failing listener (a popup that could not be drawn) must not be mistaken for a failed scan, nor stop
+        // the other notifications of this scan.
+        foreach (var a in _alerts.Evaluate(list, Settings)) Safely(() => AlertRaised?.Invoke(a));
+        foreach (var d in _connects.Evaluate(list, Settings)) Safely(() => DeviceConnected?.Invoke(d));
     }
 
     readonly ConnectWatcher _connects = new();
@@ -182,10 +184,10 @@ public sealed class AppController
     {
         // Receiver devices and anything without a Windows audio link reconnect by themselves; nothing to ask for.
         if (id.StartsWith("LOGI", StringComparison.Ordinal)) return false;
-        if ((await Task.Run(() => BluetoothConnector.AudioLinks(id))).Count == 0) return false;
+        if (!await CanSwitchAsync(id)) return false;
         if (!_connecting.Add(id)) return true;
         string name = Settings.DisplayName(id, Settings.For(id).LastKnownName ?? "Device");
-        Updated?.Invoke();
+        NotifyUpdated();
         try
         {
             string detail = "";
@@ -212,7 +214,7 @@ public sealed class AppController
         finally
         {
             _connecting.Remove(id);
-            Updated?.Invoke();
+            NotifyUpdated();
         }
         return true;
     }
@@ -262,8 +264,8 @@ public sealed class AppController
     {
         if (!_connecting.Add(id)) return;
         string name = Settings.DisplayName(id, Settings.For(id).LastKnownName ?? "Device");
-        _alerts.ExpectDisconnect(id);   // the user asked for it, so no "disconnected" notification
-        Updated?.Invoke();
+        _alerts.ExpectDisconnect(id, DateTime.UtcNow);   // the user asked for it, so no "disconnected" notification
+        NotifyUpdated();
         try
         {
             string detail = "";
@@ -289,7 +291,7 @@ public sealed class AppController
         finally
         {
             _connecting.Remove(id);
-            Updated?.Invoke();
+            NotifyUpdated();
         }
     }
 
@@ -309,13 +311,13 @@ public sealed class AppController
         edit(Settings);
         Settings.Normalize();
         Save();
-        Updated?.Invoke();
+        NotifyUpdated();
     }
 
     public bool StartWithWindows
     {
         get => _autostart.IsEnabled(ExePath);
-        set { if (ExePath.Length > 0) _autostart.Set(value, ExePath); Updated?.Invoke(); }
+        set { if (ExePath.Length > 0) _autostart.Set(value, ExePath); NotifyUpdated(); }
     }
 
     void Save() => _settingsStore.Save(Settings);
@@ -325,6 +327,19 @@ public sealed class AppController
         _timer.Stop();
         History.SaveIfDirty();
         Save();
+    }
+
+    void Safely(Action raise)
+    {
+        try { raise(); }
+        catch (Exception e) { Log(e); }
+    }
+
+    /// <summary>Tells every window the devices or settings changed; one window failing to redraw does not stop the others.</summary>
+    void NotifyUpdated()
+    {
+        if (Updated is not { } handlers) return;
+        foreach (Action h in handlers.GetInvocationList()) Safely(h);
     }
 
     public void Log(Exception e)

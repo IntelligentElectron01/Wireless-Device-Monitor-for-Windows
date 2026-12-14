@@ -53,6 +53,8 @@ public partial class FlyoutWindow : Window
         _c.Updated += () => { if (IsVisible) Rebuild(); };
         Theme.Changed += () => { if (IsVisible) Rebuild(); };
         _clock.Tick += (_, _) => UpdateSyncText();
+        _outside.Tick += (_, _) => WatchOutside();
+        _captureLimit.Tick += (_, _) => { if (_capturingHotkey) EndHotkeyCapture(null); };
         Deactivated += (_, _) => { if (!Sticky) HideFlyout(); };
         SizeChanged += (_, _) => Place();
         PreviewKeyDown += OnKeyDown;
@@ -70,17 +72,33 @@ public partial class FlyoutWindow : Window
     public void ShowFlyout()
     {
         Rebuild();
+        _screenName = null;   // opens on the screen where the pointer is
         Show();
         UpdateLayout();
         Place();
-        Activate();
+        FrontWindow.Bring(this);
+        // The panel closes when it loses focus. Windows sometimes refuses to give it focus (opened a moment after
+        // a click elsewhere, or by a second copy of the app being started), and a panel that never had focus
+        // can never lose it, so it stayed up until clicked on and off. Until it does get focus, a click
+        // anywhere outside the app, or another window coming to the front, closes it instead.
+        if (!IsActive && !Sticky) { _frontAtShow = FrontWindow.Foreground(); _outside.Start(); }
         _clock.Start();
         _ = _c.RefreshAsync();
+    }
+
+    readonly DispatcherTimer _outside = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    IntPtr _frontAtShow;
+
+    void WatchOutside()
+    {
+        if (!IsVisible || IsActive) { _outside.Stop(); return; }
+        if (FrontWindow.ClickedOutsideApp() || (FrontWindow.Foreground() != _frontAtShow && !FrontWindow.OwnWindow(FrontWindow.Foreground()))) HideFlyout();
     }
 
     void HideFlyout()
     {
         if (!IsVisible) return;
+        _outside.Stop();
         _hiddenAt = DateTime.UtcNow;
         _clock.Stop();
         if (_capturingHotkey) EndHotkeyCapture(null);
@@ -94,9 +112,11 @@ public partial class FlyoutWindow : Window
     void Place()
     {
         if (!IsVisible) return;
-        var screen = WF.Screen.FromPoint(WF.Cursor.Position);
+        // The screen is chosen when the panel opens; growing or shrinking while open never moves it to another one.
+        // Looked up afresh each time so a change of resolution or taskbar while open uses the current numbers.
+        _screenName ??= WF.Screen.FromPoint(WF.Cursor.Position).DeviceName;
+        var screen = WF.Screen.AllScreens.FirstOrDefault(x => x.DeviceName == _screenName) ?? WF.Screen.PrimaryScreen!;
         var wa = screen.WorkingArea;
-        double s = VisualTreeHelper.GetDpi(this).DpiScaleX;
         // With an auto-hide taskbar Windows reports the whole screen as free, so also step clear of the
         // taskbar itself while it is showing.
         int freeTop = wa.Top, freeBottom = wa.Bottom;
@@ -105,13 +125,31 @@ public partial class FlyoutWindow : Window
             if (bar.Top > screen.Bounds.Top + screen.Bounds.Height / 2) freeBottom = Math.Min(freeBottom, bar.Top);
             else freeTop = Math.Max(freeTop, bar.Bottom);
         }
-        double left = wa.Right / s - ActualWidth;
-        double top = freeBottom / s - ActualHeight;
-        if (wa.Left > screen.Bounds.Left) left = wa.Left / s;      // taskbar on the left
-        if (freeTop > screen.Bounds.Top) top = freeTop / s;        // taskbar on the top
-        Left = left;
-        Top = top;
+        // Worked out in the screen's own pixels from the window's real size: with screens at different scaling,
+        // positions given in WPF's units land off the edge.
+        IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out var r)) return;
+        int w = r.Right - r.Left, h = r.Bottom - r.Top;
+        int left = wa.Right - w, top = freeBottom - h;
+        if (wa.Left > screen.Bounds.Left) left = wa.Left;      // taskbar on the left
+        if (freeTop > screen.Bounds.Top) top = freeTop;        // taskbar on the top
+        top = Math.Max(top, wa.Top);                           // never above the screen, however tall the list
+        SetWindowPos(hwnd, IntPtr.Zero, left, top, 0, 0, 0x0001 /* NOSIZE */ | 0x0004 /* NOZORDER */ | 0x0010 /* NOACTIVATE */);
     }
+
+    string? _screenName;
+
+    // Arriving on a screen with other scaling resizes the window after it was placed; place it again.
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        Dispatcher.BeginInvoke(Place, DispatcherPriority.Background);
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct RECT { public int Left, Top, Right, Bottom; }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
     public void Rebuild()
     {
@@ -224,8 +262,8 @@ public partial class FlyoutWindow : Window
     async void Refresh_Click(object sender, RoutedEventArgs e)
     {
         RefreshButton.IsEnabled = false;
-        await _c.RefreshAsync();
-        RefreshButton.IsEnabled = true;
+        try { await _c.RefreshAsync(); }
+        finally { RefreshButton.IsEnabled = true; }
     }
 
     // ---- pages: devices, settings, and notifications inside settings --------------------------------
@@ -275,19 +313,23 @@ public partial class FlyoutWindow : Window
     {
         var button = (Button)sender;
         string id = (string)button.Tag;
+        // The menu opens at once, on the button that was clicked. Whether Windows can connect or disconnect the
+        // device takes a moment to find out (it asks the sound system); that entry is added when the answer comes,
+        // if the menu is still open. Waiting for it first let the list redraw under the menu, which then opened in
+        // the wrong place or over a hidden panel.
         var menu = new ContextMenu { PlacementTarget = button, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-        // Bluetooth audio devices can be connected and disconnected on request; other kinds cannot.
-        if (!_c.IsConnecting(id) && _c.Devices.FirstOrDefault(d => d.Id == id) is { } dev && await _c.CanSwitchAsync(id))
-        {
-            menu.Items.Add(dev.Connected
-                ? Item("Disconnect", () => _ = _c.TryDisconnectAsync(id))
-                : Item("Connect", () => _ = _c.TryConnectAsync(id)));
-            menu.Items.Add(new Separator());
-        }
         menu.Items.Add(Item("Battery history", () => HistoryRequested?.Invoke(id)));
         menu.Items.Add(Item("Rename", () => RenameRequested?.Invoke(id)));
         menu.Items.Add(Item("Hide", () => _c.Change(s => s.For(id).Hidden = true)));
         menu.IsOpen = true;
+        if (_c.IsConnecting(id) || _c.Devices.FirstOrDefault(d => d.Id == id) is not { } dev) return;
+        if (!await _c.CanSwitchAsync(id) || !menu.IsOpen || !IsVisible || _c.IsConnecting(id)) return;
+        // Bluetooth audio devices can be connected and disconnected on request; other kinds cannot.
+        bool connected = _c.Devices.FirstOrDefault(d => d.Id == id)?.Connected ?? dev.Connected;
+        menu.Items.Insert(0, new Separator());
+        menu.Items.Insert(0, connected
+            ? Item("Disconnect", () => _ = _c.TryDisconnectAsync(id))
+            : Item("Connect", () => _ = _c.TryConnectAsync(id)));
     }
 
     static MenuItem Item(string header, Action action)
@@ -364,6 +406,8 @@ public partial class FlyoutWindow : Window
         // While recording, take the keys before Windows or other apps act on them (Win+E, Alt+Tab, ...).
         if (_keys is null) { _keys = new KeyCapture(); _keys.Pressed += OnCapturedKey; }
         _keys.Start();
+        // While recording, every key press on the PC is taken. Never leave it like that by accident.
+        _captureLimit.Stop(); _captureLimit.Start();
         HotkeyButton.Content = "Press keys\u2026";
         ShowHotkeyHint("Press the combination now. Esc cancels.");
     }
@@ -383,8 +427,11 @@ public partial class FlyoutWindow : Window
         HotkeyHint.Visibility = Visibility.Visible;
     }
 
+    readonly DispatcherTimer _captureLimit = new() { Interval = TimeSpan.FromSeconds(15) };
+
     void EndHotkeyCapture(string? chosen)
     {
+        _captureLimit.Stop();
         _capturingHotkey = false;
         _keys?.Stop();
         if (chosen is null)

@@ -238,6 +238,16 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <!-- Dividers in menus: full width. The built-in one leaves room for an icon column these menus do not have. -->
+    <Style x:Key="{x:Static MenuItem.SeparatorStyleKey}" TargetType="Separator">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Separator">
+            <Border Height="1" Margin="6,4" Background="{DynamicResource ControlStroke}"/>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
 
     <Style x:Key="Field" TargetType="TextBox">
       <Setter Property="Foreground" Value="{DynamicResource Fg}"/>

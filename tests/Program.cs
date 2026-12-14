@@ -600,9 +600,20 @@ Check(PodsTracker.ListenGap(false, false, false) == TimeSpan.Zero, "nothing know
 Check(PodsTracker.OneInEar([new DeviceReading("A", "x", DeviceKind.Headphones, true, 80) { Pods = new PodLevels(1, 80, 80, null, LeftInEar: true) }])
       && !PodsTracker.OneInEar([new DeviceReading("A", "x", DeviceKind.Headphones, true, 80) { Pods = new PodLevels(1, 80, 80, null, LeftInEar: true, RightInEar: true) }]), "one bud worn is told apart from both worn");
 Check(new Settings().OutputPopup && new Settings().InputPopup, "output and microphone popups are on by default");
-Check(!StripRules.ShouldStepAside(barOnScreen: false, barAboveApp: false), "taskbar slid away under a full-screen app: the strip stays attached, ready to slide back with it");
-Check(!StripRules.ShouldStepAside(barOnScreen: true, barAboveApp: true), "taskbar shown on top of a full-screen app: the strip shows with it");
-Check(StripRules.ShouldStepAside(barOnScreen: true, barAboveApp: false), "taskbar still up but under a full-screen app: the strip steps aside");
+Check(!StripRules.ShouldStepAside(barOnScreen: false, barAboveApp: false, windowsSaysFullScreen: false), "taskbar slid away, Windows reports no full-screen app: the strip stays attached, ready to slide back with it");
+Check(StripRules.ShouldStepAside(barOnScreen: false, barAboveApp: false, windowsSaysFullScreen: true), "taskbar slid away under a game Windows reports as full screen: the strip steps aside");
+Check(!StripRules.ShouldStepAside(barOnScreen: true, barAboveApp: true, windowsSaysFullScreen: false), "taskbar shown on top of a full-screen app: the strip shows with it");
+Check(!StripRules.ShouldStepAside(barOnScreen: true, barAboveApp: true, windowsSaysFullScreen: true), "taskbar brought up over a game (Start key): the strip shows with it");
+Check(StripRules.ShouldStepAside(barOnScreen: true, barAboveApp: false, windowsSaysFullScreen: false), "taskbar still up but under a full-screen app: the strip steps aside");
+Check(StripRules.ShouldStepAside(barOnScreen: true, barAboveApp: false, windowsSaysFullScreen: true), "taskbar under a game Windows reports as full screen: the strip steps aside");
+// Screen 0,0-1920,1200.
+Check(StripRules.CoversScreen(0, 0, 1920, 1200, 0, 0, 1920, 1200, hasTitleBar: false), "a window exactly the screen's size covers it");
+Check(StripRules.CoversScreen(0, 0, 1920, 1200, 0, 0, 1920, 1200, hasTitleBar: true), "exactly the screen's size covers it even with a title bar style");
+Check(StripRules.CoversScreen(-1, -1, 1921, 1201, 0, 0, 1920, 1200, hasTitleBar: false), "a borderless game window overhanging the screen covers it");
+Check(!StripRules.CoversScreen(-8, -8, 1928, 1208, 0, 0, 1920, 1200, hasTitleBar: true), "an ordinary maximised window (hidden border, title bar) does not count as full screen");
+Check(!StripRules.CoversScreen(0, 0, 1920, 1152, 0, 0, 1920, 1200, hasTitleBar: false), "a window leaving the taskbar's row free does not cover the screen");
+Check(!StripRules.CoversScreen(-8, -8, 1928, 1208, 0, 0, 1920, 1200, hasTitleBar: false, maximised: true), "a maximised app that draws its own title bar is not full screen");
+Check(!StripRules.CoversScreen(1920, 0, 3840, 1080, 0, 0, 1920, 1200, hasTitleBar: false), "a full-screen window on another screen does not cover this one");
 Check(PopupRules.Choose(fullScreenOnMain: false, hasSecondScreen: true, hideInFullScreen: true) == PopupScreen.Main, "popups show on the main screen when nothing fills it");
 Check(PopupRules.Choose(true, true, true) == PopupScreen.Second && PopupRules.Choose(true, true, false) == PopupScreen.Second, "an app fills the main screen and there is a second screen: popups go there");
 Check(PopupRules.Choose(true, false, true) == PopupScreen.None, "an app fills the only screen: popups are held back when the setting is on");
@@ -656,9 +667,105 @@ Section("Connect popup");
     Check(new Settings().ConnectPopup, "connect popup on by default");
 }
 
+Section("Stability fixes 2026-12-14");
+{
+    // Two receivers of the same model: which one keeps the plain name depends only on where each is plugged in,
+    // never on which answered first, so names stay with the same device from one start to the next.
+    const string P1 = @"\\?\hid#vid_046d&pid_c547&mi_02#port1", P2 = @"\\?\hid#vid_046d&pid_c547&mi_02#port2";
+    string a1 = LogitechIds.For("LOGIC54701", P1, [P1, P2]), b1 = LogitechIds.For("LOGIC54701", P2, [P1, P2]);
+    string a2 = LogitechIds.For("LOGIC54701", P1, [P2, P1]), b2 = LogitechIds.For("LOGIC54701", P2, [P2, P1]);
+    Check(LogitechIds.For("LOGIC54701", P1, [P1]) == "LOGIC54701", "a single receiver keeps the name it always had (pins and names carry over)");
+    Check(a1 != b1 && a1 == a2 && b1 == b2, "two receivers of the same model get different names, whatever order they are found in");
+    Check(a1 == "LOGIC54701" && b1.StartsWith("LOGIC54701-"), "the receiver plugged in first by port keeps the plain name");
+
+    // A list naming one device twice must not break the connect watcher (it used to throw, failing every scan).
+    var cws = new Settings();
+    var cw2 = new ConnectWatcher();
+    bool threw = false;
+    try
+    {
+        cw2.Evaluate([new DeviceReading("X", "a", DeviceKind.Mouse, false, null), new DeviceReading("X", "b", DeviceKind.Mouse, false, null)], cws);
+        cw2.Evaluate([new DeviceReading("X", "a", DeviceKind.Headphones, true, 50), new DeviceReading("X", "b", DeviceKind.Mouse, false, null)], cws);
+    }
+    catch (ArgumentException) { threw = true; }
+    Check(!threw, "a device listed twice does not stop the scan");
+    var cw3 = new ConnectWatcher();
+    cw3.Evaluate([new DeviceReading("Y", "a", DeviceKind.Headphones, false, null)], cws);
+    var announced = cw3.Evaluate([new DeviceReading("Y", "a", DeviceKind.Headphones, true, 50), new DeviceReading("Y", "a", DeviceKind.Headphones, false, null)], cws);
+    Check(announced.Count == 1 && announced[0].Connected, "a device listed twice, once connected, is announced once");
+    var after = cw3.Evaluate([new DeviceReading("Y", "a", DeviceKind.Headphones, true, 50)], cws);
+    Check(after.Count == 0, "and it counts as connected afterwards (no second announcement)");
+
+    // One reader failing once keeps its devices from the last time it worked, instead of all vanishing.
+    var flaky = new Flaky([new DeviceReading("AABBCCDDEEFF", "Headset", DeviceKind.Headphones, true, 70)]);
+    var logi = new FixedSource([new DeviceReading("LOGIC54701", "Mouse", DeviceKind.Mouse, true, 40)]);
+    var comp = new CompositeSource(flaky, logi);
+    var first = comp.Scan();
+    flaky.FailNext = true;
+    var during = comp.Scan();
+    Check(first.Count == 2 && during.Count == 2 && during.Any(d => d.Id == "AABBCCDDEEFF" && d.Connected), "a reader that fails once does not make its devices look disconnected");
+    flaky.FailFor = CompositeSource.GiveUpAfter;
+    bool gaveUp = false;
+    for (int i = 0; i < CompositeSource.GiveUpAfter; i++)
+        try { comp.Scan(); } catch (InvalidOperationException) { gaveUp = true; }
+    Check(gaveUp, "a reader that keeps failing is reported as an error instead of showing its devices frozen");
+    Check(comp.Scan().Count == 2, "once it works again its devices are back");
+    bool allFailed = false;
+    try { new CompositeSource(new Throwing()).Scan(); } catch (InvalidOperationException) { allFailed = true; }
+    Check(allFailed, "when every reader fails the scan still reports the error");
+
+    // Disconnect chosen from the menu: scans that still see the device connected meanwhile must not cancel it.
+    var ds2 = new Settings { NotifyOnDisconnect = true };
+    ds2.For("AABBCCDDEEFF").Pinned = true;
+    var eng2 = new AlertEngine();
+    var t = new DateTime(2026, 12, 14, 12, 0, 0, DateTimeKind.Utc);
+    DeviceReading H(bool on) => new("AABBCCDDEEFF", "Headset", DeviceKind.Headphones, on, 60);
+    eng2.Evaluate([H(true)], ds2, t);
+    eng2.ExpectDisconnect("AABBCCDDEEFF", t);
+    eng2.Evaluate([H(true)], ds2, t.AddSeconds(0.4));
+    eng2.Evaluate([H(true)], ds2, t.AddSeconds(3));
+    Check(eng2.Evaluate([H(false)], ds2, t.AddSeconds(7)).Count == 0, "a slow disconnect the user asked for raises no notification");
+    eng2.Evaluate([H(true)], ds2, t.AddSeconds(20));
+    Check(eng2.Evaluate([H(false)], ds2, t.AddSeconds(25)).Any(a => a.Kind == AlertKind.Disconnected), "the next, unasked disconnect notifies again");
+    eng2.ExpectDisconnect("AABBCCDDEEFF", t.AddSeconds(30));
+    eng2.Evaluate([H(true)], ds2, t.AddSeconds(31));
+    Check(eng2.Evaluate([H(false)], ds2, t.AddSeconds(30) + AlertEngine.ExpectFor + TimeSpan.FromSeconds(5)).Any(a => a.Kind == AlertKind.Disconnected),
+        "a disconnect long after a request that failed is not hidden");
+    eng2.Evaluate([H(true)], ds2, t.AddSeconds(200));
+    eng2.ExpectDisconnect("AABBCCDDEEFF", t.AddSeconds(200));
+    Check(eng2.Evaluate([], ds2, t.AddSeconds(202)).Count == 0, "a requested disconnect where the device vanishes from the list is not announced either");
+
+    // Earbuds: a bud that stops broadcasting keeps its last level for a while, then shows no level.
+    var pt = new PodsTracker();
+    var t1 = new DateTime(2026, 12, 14, 12, 0, 0, DateTimeKind.Utc);
+    pt.Update([(new PodLevels(0x2024, 40, 80, null), -50)], t1);
+    pt.Update([(new PodLevels(0x2024, null, 79, null), -50)], t1.AddMinutes(5));
+    Check(pt.Get(0x2024, t1.AddMinutes(5))?.Left == 40, "a quiet bud keeps its last level for a few minutes");
+    for (int m = 10; m <= 60; m += 5) pt.Update([(new PodLevels(0x2024, null, 78, null), -50)], t1.AddMinutes(m));
+    var later = pt.Get(0x2024, t1.AddMinutes(60));
+    Check(later is { Left: null, Right: 78 }, "a bud silent for longer than the limit no longer shows its old level as current");
+
+    // Settings: after a power cut the newest file can be cut short; the previous save is used instead.
+    var pdir = Path.Combine(temp, "powercut");
+    var pstore = new SettingsStore(pdir);
+    var p1 = new Settings(); p1.For("K").CustomName = "First"; pstore.Save(p1);
+    var p2 = new Settings(); p2.For("K").CustomName = "Second"; pstore.Save(p2);
+    File.WriteAllText(pstore.PathOnDisk, "{\"LowBattery");
+    Check(new SettingsStore(pdir).Load().DisplayName("K", "x") == "First", "a cut-short settings file falls back to the previous save, not to defaults");
+    Check(File.Exists(pstore.PathOnDisk + ".bad"), "the cut-short file is kept for recovery");
+    File.Delete(pstore.PathOnDisk);
+    Check(new SettingsStore(pdir).Load().DisplayName("K", "x") == "x", "deleting the settings file still resets to defaults");
+}
+
 try { Directory.Delete(temp, true); } catch { }
 Console.WriteLine($"{passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;
 
 sealed class Throwing : IDeviceSource { public IReadOnlyList<DeviceReading> Scan() => throw new InvalidOperationException("reader failed"); }
-
+sealed class Flaky(IReadOnlyList<DeviceReading> list) : IDeviceSource
+{
+    public bool FailNext { set { if (value) FailFor = 1; } }
+    public int FailFor;
+    public IReadOnlyList<DeviceReading> Scan() { if (FailFor > 0) { FailFor--; throw new InvalidOperationException("reader failed"); } return list; }
+}
+sealed class FixedSource(IReadOnlyList<DeviceReading> list) : IDeviceSource { public IReadOnlyList<DeviceReading> Scan() => list; }

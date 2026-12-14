@@ -234,11 +234,20 @@ public sealed partial class WindowsDeviceSource : IDeviceSource
 
     static IEnumerable<string> DeviceIds(string enumerator)
     {
-        if (CM_Get_Device_ID_List_SizeW(out uint len, enumerator, FilterEnumerator) != 0 || len <= 1)
-            return [];
-        var buf = new char[len];
-        if (CM_Get_Device_ID_ListW(enumerator, buf, len, FilterEnumerator) != 0) return [];
-        return new string(buf).Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        // A device can be added between asking for the list's size and reading the list; then the list no longer
+        // fits and is asked for again. Any other failure is an error, never "no devices": an empty answer would
+        // make every device look disconnected for one scan.
+        for (int attempt = 0; ; attempt++)
+        {
+            int cr = CM_Get_Device_ID_List_SizeW(out uint len, enumerator, FilterEnumerator);
+            if (cr != 0) throw new InvalidOperationException($"Windows could not list {enumerator} devices (error {cr})");
+            if (len <= 1) return [];
+            var buf = new char[len + 64];
+            cr = CM_Get_Device_ID_ListW(enumerator, buf, (uint)buf.Length, FilterEnumerator);
+            if (cr == 0) return new string(buf).Split('\0', StringSplitOptions.RemoveEmptyEntries);
+            if (cr != 0x1A /* buffer too small */ || attempt >= 3)
+                throw new InvalidOperationException($"Windows could not list {enumerator} devices (error {cr})");
+        }
     }
 
     [ThreadStatic] static byte[]? _scratch;

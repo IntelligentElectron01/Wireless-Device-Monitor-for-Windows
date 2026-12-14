@@ -25,7 +25,9 @@ public static class BluetoothConnector
     public static List<string> AudioLinks(string address)
     {
         var found = new List<string>();
-        ForEachLink(address, (id, _) => found.Add(id));
+        // The Windows sound service may be stopped or restarting; then there is simply nothing to connect.
+        try { ForEachLink(address, (id, _) => found.Add(id)); }
+        catch (Exception e) when (e is COMException or InvalidCastException or UnauthorizedAccessException) { found.Clear(); }
         return found;
     }
 

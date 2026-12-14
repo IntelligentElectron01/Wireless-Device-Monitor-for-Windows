@@ -11,7 +11,9 @@ public sealed class ConnectWatcher
 
     public IReadOnlyList<DeviceReading> Evaluate(IReadOnlyList<DeviceReading> devices, Settings settings)
     {
-        var now = devices.ToDictionary(d => d.Id, d => d.Connected);
+        // Built entry by entry: a list that names one device twice must not stop the whole scan.
+        var now = new Dictionary<string, bool>();
+        foreach (var d in devices) now[d.Id] = d.Connected || (now.TryGetValue(d.Id, out bool c) && c);
         var previous = _last;
         _last = now;
         if (previous is null || !settings.ConnectPopup) return [];

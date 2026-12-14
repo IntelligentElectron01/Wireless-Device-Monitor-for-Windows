@@ -94,7 +94,12 @@ public static class TitleBar
         int dark = Theme.Dark ? 1 : 0;
         try { DwmSetWindowAttribute(hwnd, 20 /* immersive dark mode */, ref dark, sizeof(int)); }
         catch { /* older Windows 10 builds: title bar simply stays light */ }
+        // Redraw the title bar now; otherwise a change made while the window is open shows only once it is clicked.
+        SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020 /* size, move, order, activation unchanged; frame changed */);
     }
+
+    [DllImport("user32.dll")]
+    static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
 }
 
 public sealed class ChartControl : FrameworkElement
@@ -239,6 +244,10 @@ public sealed class RenameWindow : Window
         Content = panel;
 
         SourceInitialized += (_, _) => TitleBar.Apply(this);
+        // Follow a switch between light and dark while open, like the history window.
+        Action retitle = () => TitleBar.Apply(this);
+        Theme.Changed += retitle;
+        Closed += (_, _) => Theme.Changed -= retitle;
         Loaded += (_, _) => { box.Focus(); box.SelectAll(); };
     }
 }

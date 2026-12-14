@@ -119,6 +119,7 @@ public sealed partial class LogitechSource(Func<bool>? enabled = null) : IDevice
         public ushort BatteryFeature;
         public byte BatteryIndex;
         public int? LastLevel;
+        public int Refusals;
         public DateTime LastReply;
     }
 
@@ -148,8 +149,10 @@ public sealed partial class LogitechSource(Func<bool>? enabled = null) : IDevice
         Trace.Clear();
         var result = new List<DeviceReading>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (path, pid) in LongCollections())
+        var receivers = LongCollections();
+        foreach (var (path, pid) in receivers)
         {
+            var sameModel = receivers.Where(r => r.Pid == pid).Select(r => r.Path);
             using var ch = Channel.Open(path);
             if (ch is null) { Trace.Add($"{pid:X4}: could not open"); continue; }
             foreach (byte index in CandidateIndexes(pid))
@@ -159,11 +162,16 @@ public sealed partial class LogitechSource(Func<bool>? enabled = null) : IDevice
                 _known.TryGetValue(key, out var k);
                 if (k is null)
                 {
-                    k = Probe(ch, index, $"LOGI{pid:X4}{index:X2}");
+                    k = Probe(ch, index, LogitechIds.For($"LOGI{pid:X4}{index:X2}", path, sameModel));
                     if (k is null) { if (index != 0xFF) allAnswered = false; continue; }
                     _known[key] = k;
                 }
-                var level = ReadBattery(ch, index, k);
+                var level = ReadBattery(ch, index, k, out bool refused);
+                // The device answered but does not have the battery feature where it used to be: another device
+                // was paired to this slot, or its firmware changed. Find out again on the next scan.
+                // Three refusals in a row, not one: a single error reply can just mean the device was busy.
+                k.Refusals = refused ? k.Refusals + 1 : 0;
+                if (k.Refusals >= 3) { _known.Remove(key); allAnswered = false; }
                 Trace.Add($"{pid:X4} #{index}: {k.Name} feature {k.BatteryFeature:X4} -> {(level is null ? "no reply" : $"{level.Value.Percent}%{(level.Value.Charging ? " charging" : "")}")}");
                 if (level is not null) { k.LastLevel = level.Value.Percent; k.LastReply = now; }
                 else allAnswered = false;
@@ -226,10 +234,11 @@ public sealed partial class LogitechSource(Func<bool>? enabled = null) : IDevice
         return new Known { Id = id, Name = name, Kind = kind, BatteryFeature = feature, BatteryIndex = featureIndex };
     }
 
-    static (int Percent, bool Charging)? ReadBattery(Channel ch, byte index, Known k)
+    static (int Percent, bool Charging)? ReadBattery(Channel ch, byte index, Known k, out bool refused)
     {
         byte function = k.BatteryFeature == Hidpp.FeatureUnifiedBattery ? (byte)1 : (byte)0;
         var r = ch.Request(index, k.BatteryIndex, function);
+        refused = r.Reply == Hidpp.Reply.Error;
         if (r.Reply != Hidpp.Reply.Ok) return null;
         return k.BatteryFeature switch
         {
@@ -339,18 +348,52 @@ public sealed partial class LogitechSource(Func<bool>? enabled = null) : IDevice
     static extern int CM_Get_Device_Interface_ListW(in Guid cls, string? deviceId, [Out] char[] buffer, uint len, uint flags);
 }
 
+/// <summary>Names for devices on Logitech receivers.</summary>
+public static class LogitechIds
+{
+    /// <summary>
+    /// A device's name is the receiver's model and the slot on it. With two receivers of the same model (a mouse
+    /// and a keyboard each with its own) the names would clash, so all but one get a short code made from where
+    /// the receiver is plugged in. Which one keeps the plain name depends only on where they are plugged in, never
+    /// on which answered first, so names (and with them pins, renames and history) stay with the same device.
+    /// </summary>
+    public static string For(string id, string receiverPath, IEnumerable<string> sameModelPaths)
+    {
+        string first = sameModelPaths.Append(receiverPath).Select(p => p.ToUpperInvariant()).Order(StringComparer.Ordinal).First();
+        if (string.Equals(first, receiverPath.ToUpperInvariant(), StringComparison.Ordinal)) return id;
+        uint h = 2166136261;
+        foreach (char c in receiverPath.ToUpperInvariant()) h = (h ^ c) * 16777619;
+        return $"{id}-{h:X8}";
+    }
+}
+
 /// <summary>Combines several readers; a failure in one never hides the others' devices.</summary>
 public sealed class CompositeSource(params IDeviceSource[] sources) : IDeviceSource
 {
+    // What each reader found last time it worked. A reader that fails once keeps its devices as they were for
+    // that scan, instead of all of them vanishing (which looked like every device disconnecting at once).
+    readonly IReadOnlyList<DeviceReading>?[] _last = new IReadOnlyList<DeviceReading>?[sources.Length];
+    readonly int[] _failures = new int[sources.Length];
+
+    /// <summary>Failures in a row after which a reader's last result is no longer shown and the scan reports the error.</summary>
+    public const int GiveUpAfter = 3;
+
     public IReadOnlyList<DeviceReading> Scan()
     {
         var all = new List<DeviceReading>();
         Exception? first = null;
         int failed = 0;
-        foreach (var s in sources)
+        for (int i = 0; i < sources.Length; i++)
         {
-            try { all.AddRange(s.Scan()); }
-            catch (Exception e) { first ??= e; failed++; }
+            try { all.AddRange(_last[i] = sources[i].Scan()); _failures[i] = 0; }
+            catch (Exception e)
+            {
+                first ??= e; failed++;
+                // Bridges a one-off failure only. A reader that keeps failing is reported as an error rather
+                // than showing its devices frozen as they were.
+                if (++_failures[i] >= GiveUpAfter) throw;
+                if (_last[i] is { } kept) all.AddRange(kept);
+            }
         }
         if (failed == sources.Length && first is not null) throw first;
         return all;
