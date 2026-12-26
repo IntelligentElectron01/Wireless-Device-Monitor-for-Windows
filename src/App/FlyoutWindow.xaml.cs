@@ -73,6 +73,7 @@ public partial class FlyoutWindow : Window
     {
         Rebuild();
         _screenName = null;   // opens on the screen where the pointer is
+        if (!IsVisible && !Sticky && Motion.Flourishes) RiseIn();
         Show();
         UpdateLayout();
         Place();
@@ -83,6 +84,17 @@ public partial class FlyoutWindow : Window
         if (IsVisible && !Sticky) _outside.Start();
         _clock.Start();
         _ = _c.RefreshAsync();
+    }
+
+    /// <summary>
+    /// The panel fades in while rising a little. It is drawn once into a picture and only the picture moves:
+    /// drawing the panel and its soft shadow again for every frame would be the expensive way.
+    /// </summary>
+    void RiseIn()
+    {
+        Panel.CacheMode = new BitmapCache { RenderAtScale = VisualTreeHelper.GetDpi(this).DpiScaleX, SnapsToDevicePixels = true };
+        Motion.Play(Panel, OpacityProperty, 0, 1, 170);
+        Motion.Play(Panel.RenderTransform, TranslateTransform.YProperty, 12, 0, 200, done: () => Panel.CacheMode = null);
     }
 
     readonly OutsideWatch _outside;
@@ -290,11 +302,8 @@ public partial class FlyoutWindow : Window
         // The new page eases in from the side it came from: forwards from the right, back from the left.
         FrameworkElement shown = home ? MainPage : page == Page.Settings ? SettingsPage : NotificationsPage;
         if (!animate || !IsVisible) { shown.Opacity = 1; ((TranslateTransform)shown.RenderTransform).X = 0; return; }
-        var ease = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut };
-        var time = TimeSpan.FromMilliseconds(160);
-        shown.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, time) { EasingFunction = ease });
-        shown.RenderTransform.BeginAnimation(TranslateTransform.XProperty,
-            new System.Windows.Media.Animation.DoubleAnimation(back ? -14 : 14, 0, time) { EasingFunction = ease });
+        Motion.Play(shown, OpacityProperty, 0, 1, 170);
+        Motion.Play(shown.RenderTransform, TranslateTransform.XProperty, back ? -18 : 18, 0, 200);
     }
 
     void Pin_Click(object sender, RoutedEventArgs e)
@@ -314,6 +323,11 @@ public partial class FlyoutWindow : Window
         var menu = new ContextMenu { PlacementTarget = button, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
         menu.Items.Add(Item("Battery history", () => HistoryRequested?.Invoke(id)));
         menu.Items.Add(Item("Rename", () => RenameRequested?.Invoke(id)));
+        // Devices on a Logitech receiver always leave the taskbar while away, so there is nothing to choose.
+        if (_c.Settings.For(id) is { Pinned: true } prefs && !id.StartsWith("LOGI", StringComparison.Ordinal))
+            menu.Items.Add(prefs.HideWhenAway
+                ? Item("Keep on taskbar when not connected", () => _c.Change(s => s.For(id).HideWhenAway = false))
+                : Item("Hide from taskbar when not connected", () => _c.Change(s => s.For(id).HideWhenAway = true)));
         menu.Items.Add(Item("Hide", () => _c.Change(s => s.For(id).Hidden = true)));
         _more = menu;
         menu.Closed += (_, _) => { if (_more == menu) _more = null; };

@@ -110,14 +110,33 @@
               <Border x:Name="track" CornerRadius="10" BorderThickness="1"
                       BorderBrush="{DynamicResource Fg2}" Background="Transparent"/>
               <Ellipse x:Name="knob" Width="12" Height="12" Fill="{DynamicResource Fg2}"
-                       HorizontalAlignment="Left" Margin="4,0,4,0"/>
+                       HorizontalAlignment="Left" Margin="4,0,4,0">
+                <Ellipse.RenderTransform><TranslateTransform x:Name="slide"/></Ellipse.RenderTransform>
+              </Ellipse>
             </Grid>
             <ControlTemplate.Triggers>
               <Trigger Property="IsChecked" Value="True">
                 <Setter TargetName="track" Property="Background" Value="{DynamicResource Accent}"/>
                 <Setter TargetName="track" Property="BorderBrush" Value="{DynamicResource Accent}"/>
                 <Setter TargetName="knob" Property="Fill" Value="{DynamicResource OnAccent}"/>
-                <Setter TargetName="knob" Property="HorizontalAlignment" Value="Right"/>
+                <Trigger.EnterActions>
+                  <BeginStoryboard>
+                    <Storyboard Timeline.DesiredFrameRate="60">
+                      <DoubleAnimation Storyboard.TargetName="slide" Storyboard.TargetProperty="X" To="20" Duration="0:0:0.15">
+                        <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.EnterActions>
+                <Trigger.ExitActions>
+                  <BeginStoryboard>
+                    <Storyboard Timeline.DesiredFrameRate="60">
+                      <DoubleAnimation Storyboard.TargetName="slide" Storyboard.TargetProperty="X" To="0" Duration="0:0:0.15">
+                        <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                      </DoubleAnimation>
+                    </Storyboard>
+                  </BeginStoryboard>
+                </Trigger.ExitActions>
               </Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True">
                 <Setter TargetName="track" Property="BorderThickness" Value="2"/>

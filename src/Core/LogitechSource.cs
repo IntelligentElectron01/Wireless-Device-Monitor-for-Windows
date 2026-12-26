@@ -102,7 +102,7 @@ public static class Hidpp
 /// reader this one does send messages: small "what is your battery level / name" questions. It never changes
 /// a setting on the device.
 /// </summary>
-public sealed partial class LogitechSource(Func<bool>? enabled = null) : IDeviceSource
+public sealed partial class LogitechSource(Func<bool>? enabled = null, Func<TimeSpan>? pollEvery = null) : IDeviceSource
 {
     /// <summary>Battery level moves slowly; asking every two minutes keeps radio and CPU use negligible.</summary>
     public static readonly TimeSpan PollEvery = TimeSpan.FromMinutes(2);
@@ -127,6 +127,14 @@ public sealed partial class LogitechSource(Func<bool>? enabled = null) : IDevice
     IReadOnlyList<DeviceReading> _cache = [];
     DateTime _next = DateTime.MinValue;
 
+    DateTime _lookUntil = DateTime.MinValue;
+
+    /// <summary>
+    /// A receiver was just plugged in or taken out: for the next few seconds every scan really looks, instead of
+    /// repeating the last answer. (A receiver that was just plugged in needs a moment before its mouse answers.)
+    /// </summary>
+    public void LookNow() => _lookUntil = DateTime.UtcNow.AddSeconds(6);
+
     /// <summary>What happened on the last poll, for the diagnostic command.</summary>
     public List<string> Trace { get; } = [];
 
@@ -134,11 +142,11 @@ public sealed partial class LogitechSource(Func<bool>? enabled = null) : IDevice
     {
         if (enabled is not null && !enabled()) { _next = DateTime.MinValue; return _cache = []; }
         var now = DateTime.UtcNow;
-        if (now < _next) return _cache;
+        if (now < _next && now > _lookUntil) return _cache;
         lock (_known)
         {
             _cache = Poll(now, out bool allAnswered);
-            _next = now + (allAnswered ? PollEvery : RetryEvery);
+            _next = now + (allAnswered ? pollEvery?.Invoke() ?? PollEvery : RetryEvery);
             return _cache;
         }
     }

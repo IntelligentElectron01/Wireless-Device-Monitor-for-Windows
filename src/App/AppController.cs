@@ -7,8 +7,6 @@ namespace WirelessDeviceMonitor;
 /// <summary>Holds the app's state: scans devices on a timer, records history, raises alerts, saves settings.</summary>
 public sealed class AppController
 {
-    public static readonly TimeSpan ScanInterval = TimeSpan.FromSeconds(30);
-
     readonly IDeviceSource _source;
     readonly SettingsStore _settingsStore;
     readonly AlertEngine _alerts = new();
@@ -21,7 +19,7 @@ public sealed class AppController
     IReadOnlyList<DeviceReading> _raw = [];
     DateTime _lastListen = DateTime.MinValue;
     bool _listening, _heardPods = true;
-    readonly DispatcherTimer _podsTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    readonly DispatcherTimer _podsTimer = new() { Interval = Power.Pace.OneBud };
 
     public Settings Settings { get; }
     public HistoryStore History { get; }
@@ -55,7 +53,8 @@ public sealed class AppController
         History = new HistoryStore(dataDir);
         History.Load();
         Demo?.SeedHistory(History, DateTime.UtcNow);
-        _timer = new DispatcherTimer { Interval = ScanInterval };
+        _timer = new DispatcherTimer { Interval = Power.Pace.Scan };
+        Power.Changed += () => { _timer.Interval = Power.Pace.Scan; _podsTimer.Interval = Power.Pace.OneBud; };
         _timer.Tick += async (_, _) => await RefreshAsync();
         _podsTimer.Tick += async (_, _) => await ListenForPodsAsync();
     }

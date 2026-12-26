@@ -80,9 +80,12 @@ public partial class App : Application
         if (demo) dataDir = Path.Combine(dataDir, shot ? "shot" : "demo");
         if (shot && Directory.Exists(dataDir)) Directory.Delete(dataDir, true);
 
+        // "--on-battery" and "--plugged-in" are developer helpers: they pretend, so both paces can be tried on any PC.
+        Power.Force = args.Contains("--on-battery") ? true : args.Contains("--plugged-in") ? false : null;
+        Power.Check();
         Settings? live = null; // the Logitech reader checks the user's on/off switch each time it runs
-        IDeviceSource source = demo ? new DemoDeviceSource()
-            : new CompositeSource(new WindowsDeviceSource(), new LogitechSource(() => live?.LogitechEnabled ?? true));
+        var logitech = demo ? null : new LogitechSource(() => live?.LogitechEnabled ?? true, () => Power.Pace.Logitech);
+        IDeviceSource source = logitech is null ? new DemoDeviceSource() : new CompositeSource(new WindowsDeviceSource(), logitech);
         _c = new AppController(source, dataDir, demo ? null : new BlePodsListener());
         live = _c.Settings;
         Theme.Apply(_c.Settings.Accent);
@@ -176,6 +179,9 @@ public partial class App : Application
                 // The battery level can arrive a little after the connection itself.
                 if (--_rescansLeft > 0) { _rescanPause.Interval = TimeSpan.FromSeconds(3); _rescanPause.Start(); }
             };
+            // A Logitech receiver plugged in or taken out is noticed the moment it happens; Windows reports it.
+            if (!ReceiverWatch.Start(() => { logitech!.LookNow(); Dispatcher.BeginInvoke(RescanSoon); }))
+                _c.Log(new InvalidOperationException("Windows did not accept the request to report plugged-in receivers"));
             _ = Task.Run(() =>
             {
               try
@@ -192,6 +198,23 @@ public partial class App : Application
                 if (!watching) Dispatcher.BeginInvoke(() => _c.OutputSwitched += d => { if (_c.Settings.OutputPopup) ConnectPopup.Announce(_c, d, PopupKind.Output); });
               }
               catch (Exception ex) { _c.Log(ex); }   // the sound pills then stay off; everything else works
+            });
+        }
+        if (demo && args.Contains("--drag-test"))
+        {
+            // Developer helper: drag an item, then let a device leave and come back, so each movement can be watched.
+            _ = Dispatcher.BeginInvoke(async () =>
+            {
+                await Task.Delay(3000);
+                await _strip!.DemoDragAsync(235);
+                await Task.Delay(1500);
+                _c.Change(s => s.For("DEMO00000003").HideWhenAway = true);
+                for (int i = 0; i < 2; i++)
+                {
+                    _c.Demo!.ToggleConnected("DEMO00000003");
+                    await _c.RefreshAsync();
+                    await Task.Delay(1500);
+                }
             });
         }
         if (demo && args.Contains("--popup-test"))
@@ -223,9 +246,11 @@ public partial class App : Application
             Dispatcher.BeginInvoke(() => Theme.Apply(_c.Settings.Accent));
         SystemEvents.PowerModeChanged += (_, p) =>
         {
+            // Charger plugged in or pulled out, or energy saver switched: change pace.
+            if (p.Mode == PowerModes.StatusChange) { Dispatcher.BeginInvoke(Power.Check); return; }
             if (p.Mode != PowerModes.Resume) return;
             // Bluetooth needs a few seconds to reconnect after waking.
-            Dispatcher.BeginInvoke(async () => { await Task.Delay(5000); await _c.RefreshAsync(); });
+            Dispatcher.BeginInvoke(async () => { Power.Check(); await Task.Delay(5000); await _c.RefreshAsync(); });
         };
 
         var signal = _showSignal!;
@@ -291,11 +316,13 @@ public partial class App : Application
                 }
                 else if (s.LongAbsence() is null) _loggedAbsence = null;
             };
+            _stripCheck.Interval = Power.Pace.StripHealth;
+            Power.Changed += () => _stripCheck.Interval = Power.Pace.StripHealth;
             _stripCheck.Start();
         }
     }
 
-    readonly DispatcherTimer _stripCheck = new() { Interval = TimeSpan.FromSeconds(10) };
+    readonly DispatcherTimer _stripCheck = new();
     string? _loggedAbsence;
     readonly List<DateTime> _stripRebuilds = new();
 

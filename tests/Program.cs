@@ -617,6 +617,26 @@ Check(StripFit.Pick(stripWidths, 470, StripDetail.Icons) == StripDetail.Full, "w
 Check(StripFit.Budget(1280, 600, centred: true) == 0, "a tray reaching past the middle leaves no negative room");
 Check(!StripFit.ShowsPinned("LOGIC53901", connected: false) && StripFit.ShowsPinned("LOGIC53901", connected: true), "a receiver mouse is on the taskbar only while connected");
 Check(StripFit.ShowsPinned("A1B2C3D4E5F6", connected: false), "a Bluetooth device stays on the taskbar while not connected, so a click can connect it");
+Check(!StripFit.ShowsPinned("A1B2C3D4E5F6", connected: false, hideWhenAway: true) && StripFit.ShowsPinned("A1B2C3D4E5F6", connected: true, hideWhenAway: true), "a device set to hide when not connected is on the taskbar only while connected");
+// Dragging: three items 100, 60 and 100 wide with a 1-wide divider between them.
+double[] dragWidths = [100, 60, 100];
+Check(StripOrder.Slot(dragWidths, 0, 50, 1) == 0, "an item held where it was keeps its place");
+Check(StripOrder.Slot(dragWidths, 0, 115, 1) == 1 && StripOrder.Slot(dragWidths, 0, 230, 1) == 2, "an item dragged right takes the nearest place");
+Check(StripOrder.Slot(dragWidths, 2, -20, 1) == 0, "an item dragged past the end takes the first place");
+Check(StripOrder.Lefts(dragWidths, 0, 2, 1).SequenceEqual([162.0, 0.0, 61.0]), "the others close up around the dragged item");
+Check(StripOrder.Merge(["A", "away", "B", "C"], ["C", "A", "B"]).SequenceEqual(["C", "away", "A", "B"]), "a device out of sight keeps its place when the others are reordered");
+var orderS = new Settings();
+foreach (var (id, nm) in new[] { ("1", "Beta"), ("2", "Alpha"), ("3", "Gamma") }) { orderS.For(id).Pinned = true; orderS.For(id).LastKnownName = nm; }
+Check(orderS.PinnedInOrder().SequenceEqual(["2", "1", "3"]), "without an order of their own, items go by name");
+orderS.Reorder(["3", "2", "1"]);
+orderS.For("4").Pinned = true; orderS.For("4").LastKnownName = "Aardvark";
+Check(orderS.PinnedInOrder().SequenceEqual(["3", "2", "1", "4"]), "a dragged order is kept and a newly pinned device goes last");
+var orderBack = System.Text.Json.JsonSerializer.Deserialize<Settings>(System.Text.Json.JsonSerializer.Serialize(orderS))!;
+Check(orderBack.PinnedInOrder().SequenceEqual(["3", "2", "1", "4"]), "the order survives saving and loading");
+Check(Pace.For(onBattery: false, energySaver: false) == Pace.Normal && Pace.For(true, false) == Pace.Saving && Pace.For(false, true) == Pace.Saving, "on battery or with energy saver the app slows down");
+Check(Pace.Saving.Scan > Pace.Normal.Scan && Pace.Saving.CoverCheck > Pace.Normal.CoverCheck && Pace.Saving.Logitech > Pace.Normal.Logitech && !Pace.Saving.Flourishes, "every background job is less frequent on battery");
+Check(ReceiverWatch.IsLogitech(@"\\?\HID#VID_046D&PID_C539&MI_02&Col02#8") && !ReceiverWatch.IsLogitech(@"\\?\HID#VID_045E&PID_0001") && !ReceiverWatch.IsLogitech(null), "only Logitech devices being plugged in trigger a look");
+Check(ReceiverWatch.Start(() => { }), "Windows accepts the request to report plugged-in receivers");
 // Screen 0,0-1920,1200.
 Check(StripRules.CoversScreen(0, 0, 1920, 1200, 0, 0, 1920, 1200, hasTitleBar: false), "a window exactly the screen's size covers it");
 Check(StripRules.CoversScreen(0, 0, 1920, 1200, 0, 0, 1920, 1200, hasTitleBar: true), "exactly the screen's size covers it even with a title bar style");

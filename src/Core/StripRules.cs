@@ -77,10 +77,11 @@ public static class StripFit
 
     /// <summary>
     /// Whether a pinned device has a place on the taskbar right now. Bluetooth devices stay while not connected,
-    /// because a click connects them. Devices on a Logitech receiver connect only by themselves, so an empty item
+    /// because a click connects them, unless the user chose to hide them then. Devices on a Logitech receiver connect only by themselves, so an empty item
     /// is of no use and they show only while connected.
     /// </summary>
-    public static bool ShowsPinned(string id, bool connected) => connected || !id.StartsWith("LOGI", StringComparison.Ordinal);
+    public static bool ShowsPinned(string id, bool connected, bool hideWhenAway = false) =>
+        connected || (!hideWhenAway && !id.StartsWith("LOGI", StringComparison.Ordinal));
 }
 
 /// <summary>When the device panel, or the strip's menu, closes without having been told that it lost focus.</summary>

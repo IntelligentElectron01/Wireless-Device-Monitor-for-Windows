@@ -34,7 +34,8 @@
       <Setter Property="Margin" Value="16,14,16,0"/>
     </Style>
   </Window.Resources>
-  <Grid Margin="12">
+  <Grid x:Name="Panel" Margin="12">
+    <Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform>
     <Border CornerRadius="8" Background="{DynamicResource Bg}">
       <Border.Effect>
         <DropShadowEffect BlurRadius="16" ShadowDepth="3" Direction="270" Opacity="0.28"/>

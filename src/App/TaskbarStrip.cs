@@ -22,13 +22,13 @@ public sealed class TaskbarStrip : Window
 {
     readonly AppController _c;
     readonly Border _pill = new() { CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1.5), Padding = new Thickness(4, 0, 4, 0) };
-    readonly StackPanel _items = new() { Orientation = Orientation.Horizontal };
+    readonly StackPanel _items = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
     // Slow safety-net timer (z-order, tray width changes). Movement itself is followed frame by frame, see the glide below.
-    readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(2) };
+    readonly DispatcherTimer _timer = new() { Interval = Power.Pace.StripPlace };
     readonly WinEventProc _onExplorerMoved;
     // Shortly after the taskbar is re-ordered or finishes sliding, put the strip back in front of it.
     readonly DispatcherTimer _raise = new() { Interval = TimeSpan.FromMilliseconds(40) };
-    readonly DispatcherTimer _coverCheck = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    readonly DispatcherTimer _coverCheck = new() { Interval = Power.Pace.CoverCheck };
     IntPtr _hwnd, _hook, _orderHook, _frontHook, _hookedBar;
     int _lastX = int.MinValue, _lastY = int.MinValue;
     string _builtKey = "";
@@ -80,10 +80,22 @@ public sealed class TaskbarStrip : Window
 
         // The item shrinks a little while the button is down, so a click is seen to land at once,
         // without waiting for the popup at the top of the screen.
-        MouseLeftButtonDown += (_, e) => Press(ItemAt(e.OriginalSource as DependencyObject) ?? (FrameworkElement)_items);
-        MouseLeftButtonUp += (_, e) => { Release(); Clicked?.Invoke(ItemIdAt(e.OriginalSource as DependencyObject)); };
-        MouseLeave += (_, _) => Release();
-        MouseRightButtonUp += (_, e) => { ShowMenu(ItemAt(e.OriginalSource as DependencyObject)); e.Handled = true; };
+        MouseLeftButtonDown += (_, e) =>
+        {
+            if (_drag is not null) return;
+            _pressX = e.GetPosition(_items).X;
+            Press(ItemAt(e.OriginalSource as DependencyObject) ?? (FrameworkElement)_items);
+        };
+        MouseMove += (_, e) => PointerMoved(e.GetPosition(_items).X);
+        MouseLeftButtonUp += (_, e) =>
+        {
+            if (_drag is not null) { Drop(); return; }   // the end of a drag is not a click
+            Release();
+            Clicked?.Invoke(ItemIdAt(e.OriginalSource as DependencyObject));
+        };
+        MouseLeave += (_, _) => { if (_drag is null) Release(); };
+        LostMouseCapture += (_, _) => Drop();            // something else took the mouse: put the item down where it is
+        MouseRightButtonUp += (_, e) => { if (_drag is null) ShowMenu(ItemAt(e.OriginalSource as DependencyObject)); e.Handled = true; };
         SourceInitialized += (_, _) =>
         {
             _hwnd = new WindowInteropHelper(this).Handle;
@@ -131,16 +143,19 @@ public sealed class TaskbarStrip : Window
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
         _c.Updated += Rebuild;
         Theme.Changed += Rebuild;
+        Power.Changed += KeepPace;
         Closed += (_, _) =>
         {
             IsClosed = true;
             UnregisterForFullScreenNews();
             _timer.Stop(); _raise.Stop(); _coverCheck.Stop(); Unhook();
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
-            _c.Updated -= Rebuild; Theme.Changed -= Rebuild;
+            _c.Updated -= Rebuild; Theme.Changed -= Rebuild; Power.Changed -= KeepPace;
         };
         Rebuild();
     }
+
+    void KeepPace() { _timer.Interval = Power.Pace.StripPlace; _coverCheck.Interval = Power.Pace.CoverCheck; }
 
     void OnDisplayChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(() => Nudge(10));
 
@@ -154,12 +169,13 @@ public sealed class TaskbarStrip : Window
 
     public void Rebuild()
     {
+        if (_drag is not null) return;   // redrawn once the item is put down
         var s = _c.Settings;
-        var pinned = s.Devices.Where(kv => kv.Value.Pinned && !kv.Value.Hidden)
-            .Select(kv => (Id: kv.Key, Name: s.DisplayName(kv.Key, kv.Value.LastKnownName ?? "Bluetooth device"),
-                           Dev: _c.Devices.FirstOrDefault(d => d.Id == kv.Key), Kind: kv.Value.LastKnownKind))
-            .Where(p => StripFit.ShowsPinned(p.Id, p.Dev is { Connected: true }))
-            .OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+        // A device being connected on request shows too, so its "connecting…" is seen.
+        var pinned = s.PinnedInOrder().Select(id => (Id: id, Prefs: s.For(id), Dev: _c.Devices.FirstOrDefault(d => d.Id == id)))
+            .Where(p => _c.IsConnecting(p.Id) || StripFit.ShowsPinned(p.Id, p.Dev is { Connected: true }, p.Prefs.HideWhenAway))
+            .Select(p => (p.Id, Name: s.DisplayName(p.Id, p.Prefs.LastKnownName ?? "Bluetooth device"), p.Dev, Kind: p.Prefs.LastKnownKind))
+            .ToList();
         _wanted = s.PinnedDisplay == "Taskbar" && pinned.Count > 0;
 
         _lightTaskbar = Theme.ForceDark is bool forced ? !forced : ReadSystemLight();
@@ -170,7 +186,12 @@ public sealed class TaskbarStrip : Window
         if (key == _builtKey) { Place(); return; }
         _builtKey = key;
         _timer.IsEnabled = _coverCheck.IsEnabled = _wanted;
-        if (!_wanted) { _items.Children.Clear(); Place(); return; }
+        if (!_wanted) { _items.Children.Clear(); _shape = null; Place(); return; }
+
+        // Where everything is now, so that it can move from there instead of jumping.
+        double oldWidth = _pill.ActualWidth;
+        var oldRights = _items.Children.OfType<StackPanel>().ToDictionary(r => (string)r.Tag, r => RightOf(r) - ShiftOf(r).X);
+        _pill.BeginAnimation(WidthProperty, null);
 
         var fg = Theme.Brush(_lightTaskbar ? Color.FromRgb(0x1B, 0x1B, 0x1B) : Colors.White);
         var accent = Theme.Accent;
@@ -204,6 +225,41 @@ public sealed class TaskbarStrip : Window
         }
         CarryPress();
         Place();
+
+        string shape = $"{_detail}|" + string.Join("|", pinned.Select(p => p.Id));
+        if (_dropped) foreach (var line in _items.Children.OfType<Border>()) Motion.Play(line, OpacityProperty, 0, line.Opacity, 160);
+        else if (_shape is not null && _shape != shape && Motion.Flourishes && IsVisible && !Sticky && _lastX != -32000) MoveFrom(oldWidth, oldRights);
+        _shape = shape;
+        _dropped = false;
+    }
+
+    string? _shape;
+    bool _dropped;
+
+    double RightOf(StackPanel row) => _items.ActualWidth - VisualTreeHelper.GetOffset(row).X;
+
+    /// <summary>
+    /// A device came or went, or the strip changed size: the strip's edge slides to its new place, the items
+    /// slide with it, and a new one grows in. Distances are taken from the right, the end that stays put.
+    /// </summary>
+    void MoveFrom(double oldWidth, Dictionary<string, double> oldRights)
+    {
+        UpdateLayout();
+        const int ms = 260;
+        double width = _pill.ActualWidth;
+        foreach (var row in _items.Children.OfType<StackPanel>())
+        {
+            if (oldRights.TryGetValue((string)row.Tag, out double was))
+            {
+                double shift = RightOf(row) - was;
+                if (Math.Abs(shift) > 0.5) Motion.Play(ShiftOf(row), TranslateTransform.XProperty, shift, 0, ms);
+                continue;
+            }
+            Motion.Play(row, OpacityProperty, 0, 1, ms);
+            Motion.Play(ScaleOf(row), ScaleTransform.ScaleXProperty, 0.7, 1, ms, Motion.Spring);
+            Motion.Play(ScaleOf(row), ScaleTransform.ScaleYProperty, 0.7, 1, ms, Motion.Spring);
+        }
+        if (oldWidth > 0 && Math.Abs(width - oldWidth) > 0.5) Motion.Play(_pill, WidthProperty, oldWidth, width, ms);
     }
 
     double[] _widths = [];
@@ -297,6 +353,10 @@ public sealed class TaskbarStrip : Window
             }
             menu.Items.Add(MenuEntry("Battery history", () => HistoryRequested?.Invoke(id)));
             menu.Items.Add(MenuEntry("Rename", () => RenameRequested?.Invoke(id)));
+            if (!id.StartsWith("LOGI", StringComparison.Ordinal))
+                menu.Items.Add(_c.Settings.For(id).HideWhenAway
+                    ? MenuEntry("Keep when not connected", () => _c.Change(s => s.For(id).HideWhenAway = false))
+                    : MenuEntry("Hide when not connected", () => _c.Change(s => s.For(id).HideWhenAway = true)));
             menu.Items.Add(MenuEntry("Unpin from taskbar", () => _c.Change(s => s.For(id).Pinned = false)));
             menu.Items.Add(new Separator());
         }
@@ -331,17 +391,21 @@ public sealed class TaskbarStrip : Window
     bool _held;
     long _releasedAt;
 
-    static ScaleTransform ScaleOf(FrameworkElement e)
+    static TransformGroup TransformOf(FrameworkElement e)
     {
-        if (e.RenderTransform is ScaleTransform s) return s;
+        if (e.RenderTransform is TransformGroup g) return g;
         e.RenderTransformOrigin = new Point(0.5, 0.5);
-        var made = new ScaleTransform(1, 1);
+        var made = new TransformGroup { Children = { new ScaleTransform(1, 1), new TranslateTransform() } };
         e.RenderTransform = made;
         return made;
     }
 
+    static ScaleTransform ScaleOf(FrameworkElement e) => (ScaleTransform)TransformOf(e).Children[0];
+    static TranslateTransform ShiftOf(FrameworkElement e) => (TranslateTransform)TransformOf(e).Children[1];
+
     static void Run(FrameworkElement e, AnimationTimeline a)
     {
+        Timeline.SetDesiredFrameRate(a, 60);
         var s = ScaleOf(e);
         s.BeginAnimation(ScaleTransform.ScaleXProperty, a);
         s.BeginAnimation(ScaleTransform.ScaleYProperty, a);
@@ -362,6 +426,105 @@ public sealed class TaskbarStrip : Window
         a.KeyFrames.Add(new LinearDoubleKeyFrame(PressedScale, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(60))));
         a.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ReleaseMs)), new CubicEase { EasingMode = EasingMode.EaseOut }));
         Run(_pressed, a);
+    }
+
+    // ---- dragging an item to another place ------------------------------------------------------------
+
+    /// <summary>An item being dragged: it follows the pointer while the others make room for it.</summary>
+    sealed class Drag
+    {
+        public required StackPanel Item;
+        public required List<StackPanel> Rows;
+        public required double[] Widths;      // of each item with the space around it
+        public required double[] Lefts;       // where each one is before anything moves
+        public required double Gap;           // the dividing line, if there is one
+        public required int From;
+        public int To;
+        public bool Settling;
+    }
+
+    const double DragStart = 5;               // how far the pointer moves before a press becomes a drag
+    Drag? _drag;
+    double _pressX;
+
+    void PointerMoved(double x)
+    {
+        if (!_held || _pressed is not StackPanel { Tag: string } item) return;
+        double moved = x - _pressX;
+        if (_drag is null)
+        {
+            if (Math.Abs(moved) < DragStart || !PickUp(item)) return;
+        }
+        if (_drag is not { Settling: false } d) return;
+
+        // It follows the pointer along the row; past either end it gives only a little.
+        double low = -d.Lefts[d.From], high = d.Lefts[^1] + d.Widths[^1] - d.Widths[d.From] - d.Lefts[d.From];
+        double shift = Math.Clamp(moved, low, high);
+        shift += Math.Clamp((moved - shift) * 0.15, -5, 5);
+        var t = ShiftOf(item);
+        t.BeginAnimation(TranslateTransform.XProperty, null);
+        t.X = shift;
+
+        int to = StripOrder.Slot(d.Widths, d.From, d.Lefts[d.From] + shift + d.Widths[d.From] / 2, d.Gap);
+        if (to == d.To) return;
+        d.To = to;
+        var lefts = StripOrder.Lefts(d.Widths, d.From, to, d.Gap);
+        for (int i = 0; i < d.Rows.Count; i++)
+            if (i != d.From) Motion.To(ShiftOf(d.Rows[i]), TranslateTransform.XProperty, lefts[i] - d.Lefts[i], 220, Motion.Spring);
+    }
+
+    /// <summary>Developer aid: drags the first item to the right by itself, through the same steps as the mouse.</summary>
+    internal async Task DemoDragAsync(double distance)
+    {
+        if (_items.Children.OfType<StackPanel>().FirstOrDefault() is not { } item) return;
+        _pressX = 20;
+        Press(item);
+        for (int i = 1; i <= 30; i++) { await Task.Delay(16); PointerMoved(_pressX + distance * i / 30); }
+        await Task.Delay(700);
+        Drop();
+    }
+
+    bool PickUp(StackPanel item)
+    {
+        var rows = _items.Children.OfType<StackPanel>().ToList();
+        int from = rows.IndexOf(item);
+        if (rows.Count < 2 || from < 0) return false;
+        var widths = rows.Select(r => r.ActualWidth + r.Margin.Left + r.Margin.Right).ToArray();
+        double gap = _items.Children.OfType<Border>().FirstOrDefault()?.ActualWidth ?? 0;
+        _drag = new Drag { Item = item, Rows = rows, Widths = widths, Gap = gap, From = from, To = from, Lefts = StripOrder.Lefts(widths, from, from, gap) };
+        if (!CaptureMouse()) { _drag = null; return false; }
+        if (_openTip is { } tip) tip.IsOpen = false;
+        // The item lifts off, the others step back a little, and the dividers go until it is put down.
+        System.Windows.Controls.Panel.SetZIndex(item, 1);
+        item.Background = Theme.Brush(_lightTaskbar ? Color.FromRgb(0xF6, 0xF6, 0xF6) : Color.FromRgb(0x1C, 0x1C, 0x1C));   // so what it passes over does not show through
+        Motion.To(ScaleOf(item), ScaleTransform.ScaleXProperty, 1.12, 140, Motion.Spring);
+        Motion.To(ScaleOf(item), ScaleTransform.ScaleYProperty, 1.12, 140, Motion.Spring);
+        foreach (var r in rows) if (r != item) Motion.To(r, OpacityProperty, 0.55, 140);
+        foreach (var line in _items.Children.OfType<Border>()) Motion.To(line, OpacityProperty, 0, 100);
+        return true;
+    }
+
+    /// <summary>Puts the item down: it glides into its place, then the new order is remembered.</summary>
+    async void Drop()
+    {
+        if (_drag is not { Settling: false } d) return;
+        d.Settling = true;
+        _held = false;
+        _pressed = null;
+        ReleaseMouseCapture();
+        const int ms = 200;
+        Motion.To(ShiftOf(d.Item), TranslateTransform.XProperty, StripOrder.Lefts(d.Widths, d.From, d.To, d.Gap)[d.From] - d.Lefts[d.From], ms, Motion.Spring);
+        Motion.To(ScaleOf(d.Item), ScaleTransform.ScaleXProperty, 1, ms);
+        Motion.To(ScaleOf(d.Item), ScaleTransform.ScaleYProperty, 1, ms);
+        foreach (var r in d.Rows) if (r != d.Item) Motion.To(r, OpacityProperty, 1, ms);
+        await Task.Delay(ms + 30);
+        _drag = null;
+        if (IsClosed) return;
+        _dropped = true;
+        _builtKey = "";   // drawn afresh, now in the new order
+        if (d.To == d.From) { Rebuild(); return; }
+        var order = StripOrder.Sequence(d.Rows.Count, d.From, d.To).Select(i => (string)d.Rows[i].Tag).ToList();
+        _c.Change(s => s.Reorder(order));
     }
 
     /// <summary>A click usually changes the item (to "connecting…"), which rebuilds it; the press carries on in the new one.</summary>

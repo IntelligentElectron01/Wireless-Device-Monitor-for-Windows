@@ -13,6 +13,8 @@ Everything stays on your PC: no account, no ads, no telemetry, no network access
 - The same popup when a Bluetooth device connects, showing its battery (can be switched off); popups can stay out of the way of full-screen apps
 - An optional notification when a pinned device disconnects
 - Click a connected Bluetooth audio device on the taskbar strip to move the sound to it
+- Drag items on the taskbar strip into any order, and choose per device to hide it while it is not connected
+- Works less often and moves less while the PC is on battery
 - A popup whenever Windows' sound output or microphone changes, however it was changed
 - Connect or disconnect Bluetooth headphones, earbuds and speakers from the device menu (they stay paired)
 - A lightning bolt on the gauge while a device is charging: at once for devices that report it, and for the rest (most headphones and speakers) once their level has started to climb

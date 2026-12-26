@@ -11,6 +11,10 @@ public sealed class DevicePrefs
     public string? LastKnownName { get; set; }
     /// <summary>Last device type seen, so a pinned device keeps its icon while it is away.</summary>
     public DeviceKind LastKnownKind { get; set; }
+    /// <summary>Leave this pinned device off the taskbar while it is not connected.</summary>
+    public bool HideWhenAway { get; set; }
+    /// <summary>Place on the taskbar, once the user has dragged the items into an order. Without one a device comes last, by name.</summary>
+    public int? Order { get; set; }
 }
 
 public sealed class Settings
@@ -42,6 +46,19 @@ public sealed class Settings
     {
         if (!Devices.TryGetValue(id, out var p)) Devices[id] = p = new DevicePrefs();
         return p;
+    }
+
+    /// <summary>Pinned devices in the order they show on the taskbar, including any left off it at the moment.</summary>
+    public List<string> PinnedInOrder() => Devices.Where(kv => kv.Value.Pinned && !kv.Value.Hidden)
+        .OrderBy(kv => kv.Value.Order ?? int.MaxValue)
+        .ThenBy(kv => DisplayName(kv.Key, kv.Value.LastKnownName ?? "Bluetooth device"), StringComparer.CurrentCultureIgnoreCase)
+        .Select(kv => kv.Key).ToList();
+
+    /// <summary>Remembers a new order of the items on show.</summary>
+    public void Reorder(IReadOnlyList<string> shown)
+    {
+        var all = StripOrder.Merge(PinnedInOrder(), shown);
+        for (int i = 0; i < all.Count; i++) For(all[i]).Order = i;
     }
 
     public string DisplayName(string id, string windowsName)

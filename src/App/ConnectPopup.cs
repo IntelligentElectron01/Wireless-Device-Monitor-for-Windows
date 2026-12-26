@@ -516,23 +516,11 @@ public sealed class ConnectPopup : Window
         target.BeginAnimation(property, a);
     }
 
-    /// <summary>Frames per second to draw the motion at: the screen's own refresh rate, so every screen refresh gets a new frame.</summary>
-    static int Rate => _rate ??= ScreenRate();
-    static int? _rate;
-
-    static int ScreenRate()
-    {
-        IntPtr dc = GetDC(IntPtr.Zero);
-        try { int hz = GetDeviceCaps(dc, 116 /* vertical refresh */); return hz is >= 50 and <= 360 ? hz : 60; }
-        finally { ReleaseDC(IntPtr.Zero, dc); }
-    }
+    static int Rate => Motion.Rate;
 
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] struct MonitorInfo { public int Size; public Rect Monitor, Work; public uint Flags; }
 
-    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
-    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
-    [DllImport("gdi32.dll")] static extern int GetDeviceCaps(IntPtr dc, int index);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassNameW(IntPtr hwnd, System.Text.StringBuilder text, int max);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
