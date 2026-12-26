@@ -614,6 +614,16 @@ Check(!StripRules.CoversScreen(-8, -8, 1928, 1208, 0, 0, 1920, 1200, hasTitleBar
 Check(!StripRules.CoversScreen(0, 0, 1920, 1152, 0, 0, 1920, 1200, hasTitleBar: false), "a window leaving the taskbar's row free does not cover the screen");
 Check(!StripRules.CoversScreen(-8, -8, 1928, 1208, 0, 0, 1920, 1200, hasTitleBar: false, maximised: true), "a maximised app that draws its own title bar is not full screen");
 Check(!StripRules.CoversScreen(1920, 0, 3840, 1080, 0, 0, 1920, 1200, hasTitleBar: false), "a full-screen window on another screen does not cover this one");
+Check(StripRules.CoversTaskbar(0, 0, 3440, 1440, 0, 1380, 3440, 1440), "a window over the whole screen hides the taskbar under it");
+Check(StripRules.CoversTaskbar(-9, -9, 3449, 1449, 0, 1380, 3440, 1440), "a window overhanging the screen hides the taskbar under it");
+Check(!StripRules.CoversTaskbar(-9, -9, 3449, 1389, 0, 1380, 3440, 1440), "a maximised window that stops at the taskbar does not hide it");
+Check(!StripRules.CoversTaskbar(-1920, 710, 0, 1910, 0, 1380, 3440, 1440), "a full-screen window on the other screen does not hide this taskbar");
+Check(!StripRules.CoversTaskbar(500, 1000, 1500, 1440, 0, 1380, 3440, 1440), "a window over part of the taskbar does not hide it");
+Check(!PanelRules.ShouldClose(ownInFront: true, hadFront: true, frontChanged: false, clickedOutside: false, newFullScreenApp: false), "panel in use stays open");
+Check(PanelRules.ShouldClose(ownInFront: false, hadFront: true, frontChanged: true, clickedOutside: false, newFullScreenApp: false), "panel closes once another app is in front, even if Windows never said it lost focus");
+Check(!PanelRules.ShouldClose(ownInFront: false, hadFront: false, frontChanged: false, clickedOutside: false, newFullScreenApp: false), "panel that was refused focus stays open until the user does something");
+Check(PanelRules.ShouldClose(ownInFront: false, hadFront: false, frontChanged: false, clickedOutside: true, newFullScreenApp: false), "panel that was refused focus closes on a click outside");
+Check(PanelRules.ShouldClose(ownInFront: true, hadFront: true, frontChanged: false, clickedOutside: false, newFullScreenApp: true), "panel closes when an app goes full screen, even while it still has focus");
 Check(PopupRules.Choose(fullScreenOnMain: false, hasSecondScreen: true, hideInFullScreen: true) == PopupScreen.Main, "popups show on the main screen when nothing fills it");
 Check(PopupRules.Choose(true, true, true) == PopupScreen.Second && PopupRules.Choose(true, true, false) == PopupScreen.Second, "an app fills the main screen and there is a second screen: popups go there");
 Check(PopupRules.Choose(true, false, true) == PopupScreen.None, "an app fills the only screen: popups are held back when the setting is on");

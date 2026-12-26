@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Threading;
+using WirelessDeviceMonitor.Core;
 
 namespace WirelessDeviceMonitor;
 
@@ -36,13 +38,15 @@ static class FrontWindow
         return pid == (uint)Environment.ProcessId;
     }
 
-    /// <summary>A mouse button is down over a window that is not this app's.</summary>
-    public static bool ClickedOutsideApp()
+    /// <summary>Whether a mouse button is down now, and whether one was pressed since this was last asked (a quick tap).</summary>
+    public static (bool Down, bool Tapped) MouseButtons()
     {
-        bool down = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0 || (GetAsyncKeyState(0x04) & 0x8000) != 0;
-        if (!down || !GetCursorPos(out POINT p)) return false;
-        return !OwnWindow(WindowFromPoint(p));
+        int all = (ushort)GetAsyncKeyState(0x01) | (ushort)GetAsyncKeyState(0x02) | (ushort)GetAsyncKeyState(0x04);
+        return ((all & 0x8000) != 0, (all & 1) != 0);
     }
+
+    /// <summary>The pointer is over a window that is not this app's.</summary>
+    public static bool PointerOutsideApp() => GetCursorPos(out POINT p) && !OwnWindow(WindowFromPoint(p));
 
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -54,4 +58,53 @@ static class FrontWindow
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+}
+
+/// <summary>
+/// Closes the device panel or the strip's menu once the user has moved on, by looking at what is in front
+/// instead of relying only on being told about lost focus (see PanelRules). Runs only while one is open.
+/// </summary>
+sealed class OutsideWatch
+{
+    readonly Func<bool> _isOpen;
+    readonly Action _close;
+    readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    IntPtr _frontAtStart, _coveringAtStart;
+    bool _hadFront, _wasDown;
+
+    public OutsideWatch(Func<bool> isOpen, Action close)
+    {
+        _isOpen = isOpen;
+        _close = close;
+        _timer.Tick += (_, _) => Look();
+    }
+
+    public void Start()
+    {
+        _frontAtStart = FrontWindow.Foreground();
+        _hadFront = FrontWindow.OwnWindow(_frontAtStart);
+        _coveringAtStart = ConnectPopup.CoveringApp();   // opened over a full-screen app on purpose: leave it open
+        _wasDown = FrontWindow.MouseButtons().Down;      // the click that opened it does not count
+        _timer.Start();
+    }
+
+    public void Stop() => _timer.Stop();
+
+    void Look()
+    {
+        if (!_isOpen()) { Stop(); return; }
+        IntPtr front = FrontWindow.Foreground();
+        var (down, tapped) = FrontWindow.MouseButtons();
+        bool pressed = (down || tapped) && !_wasDown;   // a drag that began inside and left is not a click outside
+        _wasDown = down;
+        if (front == IntPtr.Zero && !pressed) return;   // between windows: Windows has not decided yet
+        bool own = FrontWindow.OwnWindow(front);
+        _hadFront |= own;
+        IntPtr covering = ConnectPopup.CoveringApp();
+        if (covering == IntPtr.Zero) _coveringAtStart = IntPtr.Zero;
+        if (!PanelRules.ShouldClose(own, _hadFront, front != _frontAtStart, pressed && FrontWindow.PointerOutsideApp(),
+                covering != IntPtr.Zero && covering != _coveringAtStart)) return;
+        Stop();
+        _close();
+    }
 }

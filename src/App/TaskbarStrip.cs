@@ -28,6 +28,7 @@ public sealed class TaskbarStrip : Window
     readonly WinEventProc _onExplorerMoved;
     // Shortly after the taskbar is re-ordered or finishes sliding, put the strip back in front of it.
     readonly DispatcherTimer _raise = new() { Interval = TimeSpan.FromMilliseconds(40) };
+    readonly DispatcherTimer _coverCheck = new() { Interval = TimeSpan.FromMilliseconds(250) };
     IntPtr _hwnd, _hook, _orderHook, _frontHook, _hookedBar;
     int _lastX = int.MinValue, _lastY = int.MinValue;
     string _builtKey = "";
@@ -100,8 +101,7 @@ public sealed class TaskbarStrip : Window
             {
                 if (_hookedBar != IntPtr.Zero && GetWindowRect(_hookedBar, out RECT tb))
                 {
-                    if (StepAside(_hookedBar, tb)) Park();
-                    else if (_lastX == -32000) Place(false);   // the app that covered the taskbar has gone: back at once
+                    FollowApps(tb);
                 }
                 Nudge(10);
                 return;
@@ -118,11 +118,15 @@ public sealed class TaskbarStrip : Window
         {
             if (BarLifted()) BringToFront();
             // Windows may take a moment to put a full-screen app above the taskbar, so keep checking for a bit.
-            if (_hookedBar != IntPtr.Zero && GetWindowRect(_hookedBar, out RECT tb) && StepAside(_hookedBar, tb)) Park();
+            if (_hookedBar != IntPtr.Zero && GetWindowRect(_hookedBar, out RECT tb)) FollowApps(tb);
             if (--_raisesLeft > 0 || _gliding) return;
             _raise.Stop(); Place();
         };
         _timer.Tick += (_, _) => Place();
+        // An app can fill the screen without any window coming to the front (F11, a video, a game changing mode),
+        // and Windows' notice of it can come before the taskbar has actually gone under. A look every quarter
+        // second (a handful of window look-ups) bounds how long the strip can be out of step.
+        _coverCheck.Tick += (_, _) => { if (_wanted && !Sticky && _hookedBar != IntPtr.Zero && GetWindowRect(_hookedBar, out RECT tb)) FollowApps(tb); };
         // A new screen size or scaling moves the taskbar without sliding it.
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
         _c.Updated += Rebuild;
@@ -131,7 +135,7 @@ public sealed class TaskbarStrip : Window
         {
             IsClosed = true;
             UnregisterForFullScreenNews();
-            _timer.Stop(); _raise.Stop(); Unhook();
+            _timer.Stop(); _raise.Stop(); _coverCheck.Stop(); Unhook();
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
             _c.Updated -= Rebuild; Theme.Changed -= Rebuild;
         };
@@ -164,7 +168,7 @@ public sealed class TaskbarStrip : Window
             pinned.Select(p => $"{p.Id},{p.Name},{p.Kind},{p.Dev?.Kind},{p.Dev?.Connected},{p.Dev?.Battery},{p.Dev?.Pods},{p.Dev?.Charging},{_c.IsConnecting(p.Id)}"));
         if (key == _builtKey) { Place(); return; }
         _builtKey = key;
-        _timer.IsEnabled = _wanted;
+        _timer.IsEnabled = _coverCheck.IsEnabled = _wanted;
         if (!_wanted) { _items.Children.Clear(); Place(); return; }
 
         var fg = Theme.Brush(_lightTaskbar ? Color.FromRgb(0x1B, 0x1B, 0x1B) : Colors.White);
@@ -209,6 +213,7 @@ public sealed class TaskbarStrip : Window
         // Bluetooth audio devices can be connected and disconnected on request; other kinds cannot.
         var dev = id is null || _c.IsConnecting(id) ? null : _c.Devices.FirstOrDefault(d => d.Id == id);
         bool audio = dev is not null && await _c.CanSwitchAsync(id!);
+        if (SteppedAside) return;   // a full-screen app opened during the wait: do not open a menu over it
 
         _menuHost?.Close();
         var host = _menuHost = new Window
@@ -250,10 +255,12 @@ public sealed class TaskbarStrip : Window
 
         menu.Closed += (_, _) => Dispatcher.BeginInvoke(() => { if (_menuHost == host) _menuHost = null; host.Close(); });
         host.Deactivated += (_, _) => menu.IsOpen = false;
+        var outside = new OutsideWatch(() => menu.IsOpen, () => menu.IsOpen = false);
         host.Show();
         host.Activate();
         SetForegroundWindow(new WindowInteropHelper(host).Handle);
         menu.IsOpen = true;
+        outside.Start();
     }
 
     Window? _menuHost;
@@ -356,7 +363,18 @@ public sealed class TaskbarStrip : Window
     }
 
     /// <summary>A hover label centred just above the item it describes (the default lands off to one side, over the tray icons).</summary>
-    static ToolTip Tip(string text) => new()
+    ToolTip Tip(string text)
+    {
+        var tip = MakeTip(text);
+        // If the strip steps aside under the pointer, its label must not be left behind (or open late, elsewhere).
+        tip.Opened += (_, _) => { if (_lastX == -32000) tip.IsOpen = false; else _openTip = tip; };
+        tip.Closed += (_, _) => { if (_openTip == tip) _openTip = null; };
+        return tip;
+    }
+
+    ToolTip? _openTip;
+
+    static ToolTip MakeTip(string text) => new()
     {
         Content = text,
         Placement = System.Windows.Controls.Primitives.PlacementMode.Custom,
@@ -469,11 +487,10 @@ public sealed class TaskbarStrip : Window
         Hook(bar);
 
         // The strip belongs to the taskbar: wherever the taskbar is, on screen or slid away, the strip is on it.
-        // The exception is a full-screen app in front (see StepAside): the strip is always on top, so it would be
+        // The exception is an app covering the taskbar (see StepAside): the strip is always on top, so it would be
         // left floating over a game or video; then it steps aside. (While the taskbar is slid away and Windows
         // reports no full-screen app, the strip is off screen with it, ready to slide back in with it.)
-        if (StepAside(bar, tb)
-            || (!IsAutoHide() && SHQueryUserNotificationState(out int state) == 0 && state is 2 or 3 or 4)) { NotShown("a full-screen app is in front"); Park(); return; }
+        if (StepAside(bar, tb)) { NotShown("a full-screen app is in front"); Park(); return; }
 
         // The strip is never hidden while wanted (hiding and re-showing a window blinks); it rides along with the
         // taskbar, off the edge of the screen and back.
@@ -542,15 +559,31 @@ public sealed class TaskbarStrip : Window
     int _raisesLeft;
     IntPtr _tray;
 
-    /// <summary>True while a full-screen app in front means the strip must not show (see StripRules.ShouldStepAside).</summary>
+    /// <summary>Steps aside, or comes back, to match what is covering the taskbar right now.</summary>
+    void FollowApps(RECT tb)
+    {
+        if (StepAside(_hookedBar, tb)) Park();
+        else if (_lastX == -32000) Place(false);
+    }
+
+    /// <summary>Whether an app covers the taskbar at this moment, so nothing of the strip's should show.</summary>
+    public bool SteppedAside => _hookedBar != IntPtr.Zero && GetWindowRect(_hookedBar, out RECT tb) && StepAside(_hookedBar, tb);
+
+    /// <summary>
+    /// True while an app covering the taskbar means the strip must not show. What counts is what lies on the
+    /// taskbar, not which window has the keyboard: a game stays on screen when the user clicks something on
+    /// another screen or a small window opens over it.
+    /// </summary>
     bool StepAside(IntPtr bar, RECT tb)
     {
-        IntPtr app = ConnectPopup.FullScreenWindowInFront(bar);
-        if (app == IntPtr.Zero) return false;
         var screen = System.Windows.Forms.Screen.FromHandle(bar).Bounds;
         int shown = Math.Min(tb.Bottom, screen.Bottom) - Math.Max(tb.Top, screen.Top);
+        bool barOnScreen = shown * 2 >= tb.Bottom - tb.Top;
+        if (barOnScreen && ConnectPopup.WindowOverTaskbar(bar) != IntPtr.Zero) return true;
+        IntPtr app = ConnectPopup.FullScreenWindowInFront(bar);
+        if (app == IntPtr.Zero) return false;
         bool windowsSays = _fullScreenReported || (SHQueryUserNotificationState(out int state) == 0 && state == 3 /* exclusive full-screen game */);
-        return StripRules.ShouldStepAside(barOnScreen: shown * 2 >= tb.Bottom - tb.Top, barAboveApp: IsAbove(bar, app), windowsSays);
+        return StripRules.ShouldStepAside(barOnScreen, barAboveApp: IsAbove(bar, app), windowsSays);
     }
 
     // ---- Windows' own news of full-screen apps ---------------------------------------------------------
@@ -590,10 +623,10 @@ public sealed class TaskbarStrip : Window
                 case 2: // a full-screen app opened (lParam non-zero) or closed on the strip's screen
                     _fullScreenReported = lParam != IntPtr.Zero;
                     Trace?.Invoke($"Windows reports full-screen app: {_fullScreenReported}");
-                    Dispatcher.BeginInvoke(() => { if (!_gliding) Place(false); });
+                    // The taskbar goes under (or comes back) a moment after this notice, so keep looking for a bit.
+                    Dispatcher.BeginInvoke(() => { if (!_gliding) Place(false); Nudge(10); });
                     break;
                 case 0: // the taskbar's auto-hide or always-on-top setting changed
-                    s_autoHideAsked = 1;   // ask again at the next placement
                     Dispatcher.BeginInvoke(() => Nudge(3));
                     break;
             }
@@ -715,8 +748,12 @@ public sealed class TaskbarStrip : Window
     void Park()
     {
         // Not mid-slide: the slide would move the strip straight back. The next placement parks it instead.
-        if (_hwnd == IntPtr.Zero || !IsVisible || _gliding || _lastX == -32000) return;
+        if (_hwnd == IntPtr.Zero || !IsVisible || _gliding) return;
+        // Look where the window really is instead of trusting where it was last put: a change of resolution or
+        // scaling (games do this) makes Windows bring off-screen windows back into view.
+        if (_lastX == -32000 && GetWindowRect(_hwnd, out RECT me) && me.Left < -30000) return;
         _lastX = -32000; _lastY = -32000;
+        if (_openTip is { } tip) tip.IsOpen = false;
         SetWindowPos(_hwnd, IntPtr.Zero, -32000, -32000, 0, 0, 0x0001 | 0x0004 /* NOZORDER */ | 0x0010);
     }
 
@@ -852,34 +889,6 @@ public sealed class TaskbarStrip : Window
             return k?.GetValue("SystemUsesLightTheme") is int v && v != 0;
         }
         catch { return false; }
-    }
-
-    /// <summary>
-    /// Whether the taskbar is set to hide itself. Finding out means asking Explorer and waiting for its answer,
-    /// and Explorer does not answer while it is animating the taskbar (measured: about 200 ms, the whole slide).
-    /// Asked from the app's main thread, that wait held up the news that the taskbar had started moving. So the
-    /// answer is remembered, and refreshed every few seconds from a background thread that is free to wait.
-    /// </summary>
-    static bool IsAutoHide()
-    {
-        long now = Environment.TickCount64;
-        if (s_autoHideAsked == 0) { s_autoHideAsked = now; s_autoHide = AskAutoHide(); }   // first time, at start-up
-        else if (now - s_autoHideAsked > 5000 && Interlocked.Exchange(ref s_autoHideAsking, 1) == 0)
-        {
-            s_autoHideAsked = now;
-            ThreadPool.QueueUserWorkItem(_ => { try { s_autoHide = AskAutoHide(); } finally { s_autoHideAsking = 0; } });
-        }
-        return s_autoHide;
-    }
-
-    static volatile bool s_autoHide;
-    static long s_autoHideAsked;
-    static int s_autoHideAsking;
-
-    static bool AskAutoHide()
-    {
-        var d = new APPBARDATA { cbSize = (uint)Marshal.SizeOf<APPBARDATA>() };
-        return (SHAppBarMessage(4 /* get state */, ref d).ToUInt64() & 1) != 0;
     }
 
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }

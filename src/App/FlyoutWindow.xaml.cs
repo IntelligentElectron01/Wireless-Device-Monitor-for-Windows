@@ -53,7 +53,7 @@ public partial class FlyoutWindow : Window
         _c.Updated += () => { if (IsVisible) Rebuild(); };
         Theme.Changed += () => { if (IsVisible) Rebuild(); };
         _clock.Tick += (_, _) => UpdateSyncText();
-        _outside.Tick += (_, _) => WatchOutside();
+        _outside = new OutsideWatch(() => IsVisible, HideFlyout);
         _captureLimit.Tick += (_, _) => { if (_capturingHotkey) EndHotkeyCapture(null); };
         Deactivated += (_, _) => { if (!Sticky) HideFlyout(); };
         SizeChanged += (_, _) => Place();
@@ -77,23 +77,16 @@ public partial class FlyoutWindow : Window
         UpdateLayout();
         Place();
         FrontWindow.Bring(this);
-        // The panel closes when it loses focus. Windows sometimes refuses to give it focus (opened a moment after
-        // a click elsewhere, or by a second copy of the app being started), and a panel that never had focus
-        // can never lose it, so it stayed up until clicked on and off. Until it does get focus, a click
-        // anywhere outside the app, or another window coming to the front, closes it instead.
-        if (!IsActive && !Sticky) { _frontAtShow = FrontWindow.Foreground(); _outside.Start(); }
+        // The panel closes when it loses focus. Windows sometimes refuses to give it focus, sometimes while
+        // telling it that it is active, and a panel that never really had focus can never lose it, so it stayed
+        // up until clicked on and off. So for as long as it is open, what is really in front is watched too.
+        if (IsVisible && !Sticky) _outside.Start();
         _clock.Start();
         _ = _c.RefreshAsync();
     }
 
-    readonly DispatcherTimer _outside = new() { Interval = TimeSpan.FromMilliseconds(50) };
-    IntPtr _frontAtShow;
-
-    void WatchOutside()
-    {
-        if (!IsVisible || IsActive) { _outside.Stop(); return; }
-        if (FrontWindow.ClickedOutsideApp() || (FrontWindow.Foreground() != _frontAtShow && !FrontWindow.OwnWindow(FrontWindow.Foreground()))) HideFlyout();
-    }
+    readonly OutsideWatch _outside;
+    ContextMenu? _more;
 
     void HideFlyout()
     {
@@ -101,6 +94,7 @@ public partial class FlyoutWindow : Window
         _outside.Stop();
         _hiddenAt = DateTime.UtcNow;
         _clock.Stop();
+        if (_more is not null) _more.IsOpen = false;   // a device's menu goes with the panel
         if (_capturingHotkey) EndHotkeyCapture(null);
         Hide();
         Go(Page.Devices, animate: false);   // always reopen on the device list
@@ -321,6 +315,8 @@ public partial class FlyoutWindow : Window
         menu.Items.Add(Item("Battery history", () => HistoryRequested?.Invoke(id)));
         menu.Items.Add(Item("Rename", () => RenameRequested?.Invoke(id)));
         menu.Items.Add(Item("Hide", () => _c.Change(s => s.For(id).Hidden = true)));
+        _more = menu;
+        menu.Closed += (_, _) => { if (_more == menu) _more = null; };
         menu.IsOpen = true;
         if (_c.IsConnecting(id) || _c.Devices.FirstOrDefault(d => d.Id == id) is not { } dev) return;
         if (!await _c.CanSwitchAsync(id) || !menu.IsOpen || !IsVisible || _c.IsConnecting(id)) return;

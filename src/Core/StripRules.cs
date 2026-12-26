@@ -33,6 +33,26 @@ public static class StripRules
         bool covers = left <= screenLeft && top <= screenTop && right >= screenRight && bottom >= screenBottom;
         return covers && !hasTitleBar && !maximised;
     }
+
+    /// <summary>Whether a window stacked above the taskbar hides all of it (the part of it that is on its screen).</summary>
+    public static bool CoversTaskbar(int left, int top, int right, int bottom, int barLeft, int barTop, int barRight, int barBottom) =>
+        barRight > barLeft && barBottom > barTop && left <= barLeft && top <= barTop && right >= barRight && bottom >= barBottom;
+}
+
+/// <summary>When the device panel, or the strip's menu, closes without having been told that it lost focus.</summary>
+public static class PanelRules
+{
+    /// <summary>
+    /// They normally close when Windows says they lost focus. That news never comes to a window that did not
+    /// really have focus, so what is on screen is checked as well.
+    /// </summary>
+    /// <param name="ownInFront">The window in front belongs to this app.</param>
+    /// <param name="hadFront">This app has been in front since the panel opened.</param>
+    /// <param name="frontChanged">Another app's window has come to the front since the panel opened.</param>
+    /// <param name="clickedOutside">A mouse button was just pressed outside this app's windows.</param>
+    /// <param name="newFullScreenApp">An app has gone full screen since the panel opened.</param>
+    public static bool ShouldClose(bool ownInFront, bool hadFront, bool frontChanged, bool clickedOutside, bool newFullScreenApp) =>
+        newFullScreenApp || (!ownInFront && (hadFront || frontChanged || clickedOutside));
 }
 
 /// <summary>Where a drop-down popup goes.</summary>

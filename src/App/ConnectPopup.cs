@@ -119,6 +119,46 @@ public sealed class ConnectPopup : Window
     /// <summary>The window in front if it fills its whole screen, otherwise nothing.</summary>
     internal static IntPtr FullScreenWindowInFront(IntPtr sameScreenAs = default) => IsFullScreen(GetForegroundWindow(), sameScreenAs) is var f && f.Full ? f.Window : IntPtr.Zero;
 
+    /// <summary>
+    /// The app window lying over the whole taskbar, or nothing. Looks at the windows stacked above the taskbar,
+    /// whichever of them has the keyboard. Tool windows, see-through windows and windows that never take focus
+    /// are overlays, not apps, and are passed over.
+    /// </summary>
+    internal static IntPtr WindowOverTaskbar(IntPtr bar)
+    {
+        if (!GetWindowRect(bar, out var b)) return IntPtr.Zero;
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfoW(MonitorFromWindow(bar, 2), ref info)) return IntPtr.Zero;
+        var m = info.Monitor;
+        IntPtr h = bar;
+        for (int i = 0; i < 1000 && (h = GetWindow(h, 3 /* the window above */)) != IntPtr.Zero; i++)
+        {
+            if (!IsWindowVisible(h) || IsIconic(h) || !GetWindowRect(h, out var w)) continue;
+            if (!StripRules.CoversTaskbar(w.Left, w.Top, w.Right, w.Bottom, b.Left, Math.Max(b.Top, m.Top), b.Right, Math.Min(b.Bottom, m.Bottom))) continue;
+            long ex = GetWindowLongPtrW(h, -20).ToInt64();
+            if ((ex & (0x20 /* click-through */ | 0x80 /* tool window */ | 0x80000 /* layered */ | 0x08000000 /* never takes focus */)) != 0) continue;
+            if (DwmGetWindowAttribute(h, 14 /* cloaked */, out int cloaked, 4) == 0 && cloaked != 0) continue;
+            GetWindowThreadProcessId(h, out uint pid);
+            if (pid == (uint)Environment.ProcessId || IsShellProcess(pid)) continue;
+            return h;
+        }
+        return IntPtr.Zero;
+    }
+
+    /// <summary>The app covering the main taskbar or filling the screen in front, or nothing.</summary>
+    internal static IntPtr CoveringApp()
+    {
+        IntPtr bar = FindWindowW("Shell_TrayWnd", null);
+        IntPtr over = bar == IntPtr.Zero ? IntPtr.Zero : WindowOverTaskbar(bar);
+        return over != IntPtr.Zero ? over : FullScreenWindowInFront();
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string? name);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
+
     static (bool Full, IntPtr Window) IsFullScreen(IntPtr front, IntPtr sameScreenAs) => (FillsScreen(front, sameScreenAs), front);
 
     static bool FillsScreen(IntPtr front, IntPtr sameScreenAs)

@@ -248,7 +248,8 @@ public partial class App : Application
         _strip.Clicked += async id =>
         {
             bool handled = id is not null && (_c!.NeedsConnect(id) ? await _c.TryConnectAsync(id) : await _c.TrySwitchOutputAsync(id));
-            if (!handled) _flyout?.Toggle();
+            // Finding out can take a moment; if a full-screen app opened meanwhile, do not open the panel over it.
+            if (!handled && _strip?.SteppedAside != true) _flyout?.Toggle();
         };
         _strip.HistoryRequested += ShowHistory;
         _strip.RenameRequested += ShowRename;
