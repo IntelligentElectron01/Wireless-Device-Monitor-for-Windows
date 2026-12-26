@@ -606,6 +606,17 @@ Check(!StripRules.ShouldStepAside(barOnScreen: true, barAboveApp: true, windowsS
 Check(!StripRules.ShouldStepAside(barOnScreen: true, barAboveApp: true, windowsSaysFullScreen: true), "taskbar brought up over a game (Start key): the strip shows with it");
 Check(StripRules.ShouldStepAside(barOnScreen: true, barAboveApp: false, windowsSaysFullScreen: false), "taskbar still up but under a full-screen app: the strip steps aside");
 Check(StripRules.ShouldStepAside(barOnScreen: true, barAboveApp: false, windowsSaysFullScreen: true), "taskbar under a game Windows reports as full screen: the strip steps aside");
+// Strip widths for four devices: full, compact, icons only.
+double[] stripWidths = [440, 280, 150];
+Check(StripFit.Pick(stripWidths, StripFit.Budget(2752, 2500, centred: false), StripDetail.Full) == StripDetail.Full, "wide monitor: the strip shows everything");
+Check(StripFit.Pick(stripWidths, StripFit.Budget(1536, 1280, centred: false), StripDetail.Full) == StripDetail.Compact, "laptop screen: the gauge is left out first");
+Check(StripFit.Pick(stripWidths, StripFit.Budget(1280, 1020, centred: true), StripDetail.Full) == StripDetail.Icons, "small screen, centred buttons: icons only");
+Check(StripFit.Pick(stripWidths, 0, StripDetail.Full) == StripDetail.Icons, "no room at all still shows the icons");
+Check(StripFit.Pick(stripWidths, 450, StripDetail.Compact) == StripDetail.Compact && StripFit.Pick(stripWidths, 450, StripDetail.Full) == StripDetail.Full, "a few spare pixels do not make the strip flip between sizes");
+Check(StripFit.Pick(stripWidths, 470, StripDetail.Icons) == StripDetail.Full, "with real room to spare everything comes back");
+Check(StripFit.Budget(1280, 600, centred: true) == 0, "a tray reaching past the middle leaves no negative room");
+Check(!StripFit.ShowsPinned("LOGIC53901", connected: false) && StripFit.ShowsPinned("LOGIC53901", connected: true), "a receiver mouse is on the taskbar only while connected");
+Check(StripFit.ShowsPinned("A1B2C3D4E5F6", connected: false), "a Bluetooth device stays on the taskbar while not connected, so a click can connect it");
 // Screen 0,0-1920,1200.
 Check(StripRules.CoversScreen(0, 0, 1920, 1200, 0, 0, 1920, 1200, hasTitleBar: false), "a window exactly the screen's size covers it");
 Check(StripRules.CoversScreen(0, 0, 1920, 1200, 0, 0, 1920, 1200, hasTitleBar: true), "exactly the screen's size covers it even with a title bar style");

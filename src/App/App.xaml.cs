@@ -103,6 +103,9 @@ public partial class App : Application
         // The clean-up runs once after the app's windows close, when their memory will not be wanted again for
         // a while. It is deliberately not repeated on a timer: while idle the app does not grow (see --memlog),
         // and pushing out memory that the next device scan needs only makes Windows fetch it straight back.
+        // Developer helper: "--strip-room 300" shows the strip as on a smaller screen.
+        int roomArg = args.IndexOf("--strip-room");
+        if (demo && roomArg >= 0 && args.Count > roomArg + 1 && double.TryParse(args[roomArg + 1], out double room)) TaskbarStrip.TestRoom = room;
         if (args.Contains("--strip-trace"))
         {
             // Developer helper: timings of how the strip follows the taskbar, one line per event.
@@ -456,6 +459,15 @@ public partial class App : Application
             bar.Show();
             await Idle();
             Save(bar, Path.Combine(dir, $"strip-{tag}.png"));
+            foreach (var detail in new[] { StripDetail.Compact, StripDetail.Icons })
+            {
+                var small = new TaskbarStrip(c) { Sticky = true, ForceDetail = detail };
+                small.Redraw();
+                small.Show();
+                await Idle();
+                Save(small, Path.Combine(dir, $"strip-{detail.ToString().ToLowerInvariant()}-{tag}.png"));
+                small.Close();
+            }
             // The other earbud layouts: one bud worn, uneven levels, one bud charging in its case.
             for (int i = 1; i <= 3; i++)
             {

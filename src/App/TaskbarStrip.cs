@@ -158,6 +158,7 @@ public sealed class TaskbarStrip : Window
         var pinned = s.Devices.Where(kv => kv.Value.Pinned && !kv.Value.Hidden)
             .Select(kv => (Id: kv.Key, Name: s.DisplayName(kv.Key, kv.Value.LastKnownName ?? "Bluetooth device"),
                            Dev: _c.Devices.FirstOrDefault(d => d.Id == kv.Key), Kind: kv.Value.LastKnownKind))
+            .Where(p => StripFit.ShowsPinned(p.Id, p.Dev is { Connected: true }))
             .OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
         _wanted = s.PinnedDisplay == "Taskbar" && pinned.Count > 0;
 
@@ -176,13 +177,24 @@ public sealed class TaskbarStrip : Window
         _pill.Background = Theme.Brush(_lightTaskbar ? Color.FromArgb(0xE6, 0xF6, 0xF6, 0xF6) : Color.FromArgb(0xE6, 0x1C, 0x1C, 0x1C));
         _pill.BorderBrush = Theme.Brush(Color.FromArgb(0xB0, accent.R, accent.G, accent.B));
 
-        _items.Children.Clear();
-        for (int i = 0; i < pinned.Count; i++)
+        double Fill(StripDetail detail)
         {
-            if (i > 0)
-                _items.Children.Add(new Border { Width = 1, Height = 18, Background = fg, Opacity = 0.22, VerticalAlignment = VerticalAlignment.Center });
-            _items.Children.Add(MakeItem(pinned[i].Id, pinned[i].Name, pinned[i].Dev, pinned[i].Kind, fg));
+            _items.Children.Clear();
+            for (int i = 0; i < pinned.Count; i++)
+            {
+                if (i > 0 && detail != StripDetail.Icons)
+                    _items.Children.Add(new Border { Width = 1, Height = 18, Background = fg, Opacity = 0.22, VerticalAlignment = VerticalAlignment.Center });
+                _items.Children.Add(MakeItem(pinned[i].Id, pinned[i].Name, pinned[i].Dev, pinned[i].Kind, fg, detail));
+            }
+            _pill.InvalidateMeasure();   // otherwise WPF answers with the width it worked out for the previous items
+            _pill.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            return _pill.DesiredSize.Width;
         }
+        // On a small screen the strip leaves things out instead of shrinking them: first the gauge, then the numbers.
+        _widths = [Fill(StripDetail.Full), Fill(StripDetail.Compact), Fill(StripDetail.Icons)];
+        _detail = ForceDetail ?? StripFit.Pick(_widths, _budget, _detail);
+        if (_detail != StripDetail.Icons) Fill(_detail);
+        _pill.InvalidateMeasure();
         // Only if the pill has outgrown the window is the window widened, a whole step at a time, so this is rare.
         _pill.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         if (!Sticky && _pill.DesiredSize.Width > _room)
@@ -193,6 +205,45 @@ public sealed class TaskbarStrip : Window
         CarryPress();
         Place();
     }
+
+    double[] _widths = [];
+    double _budget = double.PositiveInfinity;   // until the taskbar has been measured
+    StripDetail _detail;
+
+    /// <summary>Always show this much, whatever the room (used for automated screenshots).</summary>
+    internal StripDetail? ForceDetail;
+
+    /// <summary>Works out how much room there is; if that calls for more or less detail, the strip is redrawn.</summary>
+    void FitTo(IntPtr bar, RECT tb, int trayLeft)
+    {
+        double scale = Math.Max(96u, GetDpiForWindow(bar)) / 96.0;
+        _budget = StripFit.Budget((tb.Right - tb.Left) / scale, (trayLeft - tb.Left) / scale, TaskbarCentred());
+        if (TestRoom is { } room) _budget = room;
+        if (_refitting || _widths.Length == 0 || StripFit.Pick(_widths, _budget, _detail) == _detail) return;
+        _refitting = true;
+        Dispatcher.BeginInvoke(() => { _refitting = false; Redraw(); });
+    }
+
+    bool _refitting;
+
+    /// <summary>Developer aid: pretend the taskbar has this much room.</summary>
+    internal static double? TestRoom;
+
+    internal void Redraw() { _builtKey = ""; Rebuild(); }
+
+    /// <summary>Windows 11 centres the app buttons unless told otherwise; Windows 10 always starts them at the left.</summary>
+    static bool TaskbarCentred()
+    {
+        if (Environment.OSVersion.Version.Build < 22000) return false;
+        try
+        {
+            using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
+            return k?.GetValue("TaskbarAl") is not 0;
+        }
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException or System.IO.IOException) { return true; }
+    }
+
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
 
     public event Action<string>? HistoryRequested;
     public event Action<string>? RenameRequested;
@@ -328,9 +379,16 @@ public sealed class TaskbarStrip : Window
             Run(now, new DoubleAnimation(PressedScale, 1, TimeSpan.FromMilliseconds(Math.Max(60, ReleaseMs - since))) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
     }
 
-    FrameworkElement MakeItem(string id, string name, DeviceReading? d, DeviceKind lastKind, Brush fg)
+    FrameworkElement MakeItem(string id, string name, DeviceReading? d, DeviceKind lastKind, Brush fg, StripDetail detail)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(9, 0, 9, 0), Background = Brushes.Transparent, Tag = id };
+        void Gauge(StackPanel to, FrameworkElement icon, int? level, Brush colour, double gapBefore = 0, string placeholder = "–", bool charging = false)
+        {
+            if (detail == StripDetail.Full) TaskbarStrip.Gauge(to, icon, level, colour, gapBefore, placeholder, charging);
+            else SmallGauge(to, icon, level, colour, gapBefore * 0.75, placeholder, charging, number: detail == StripDetail.Compact || Levels.Band(level) == LevelBand.Red);
+        }
+
+        double side = detail switch { StripDetail.Full => 9, StripDetail.Compact => 8, _ => 6 };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(side, 0, side, 0), Background = Brushes.Transparent, Tag = id };
 
         if (d is { Connected: true, Pods: { } pods } && pods.View != PodView.None)
         {
@@ -437,6 +495,49 @@ public sealed class TaskbarStrip : Window
         row.Children.Add(text);
     }
 
+    /// <summary>The narrow form of <see cref="Gauge"/>: a thin level bar under the icon, with or without the percentage beside it.</summary>
+    static void SmallGauge(StackPanel row, FrameworkElement icon, int? level, Brush fg, double gapBefore, string placeholder, bool charging, bool number)
+    {
+        bool live = level is not null;
+        const double barW = 20;
+        bool lightText = fg is SolidColorBrush { Color: var c } && c.R + c.G + c.B > 380;
+        icon.Opacity = live ? 0.9 : 0.55;
+        icon.Margin = new Thickness(0);
+        icon.HorizontalAlignment = HorizontalAlignment.Center;
+        icon.VerticalAlignment = VerticalAlignment.Center;
+
+        var top = new Grid { Height = 18, Width = barW };
+        top.Children.Add(icon);
+        if (charging && live)
+            top.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = BoltShape, Fill = fg, Stretch = Stretch.Uniform, Height = 15, Margin = new Thickness(0, -3, -4, 0),
+                Stroke = Theme.Brush(lightText ? Color.FromRgb(0x1C, 0x1C, 0x1C) : Color.FromRgb(0xF6, 0xF6, 0xF6)), StrokeThickness = 1.2, StrokeLineJoin = PenLineJoin.Round,
+                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+            });
+
+        var track = new Grid { Width = barW, Height = 3, Margin = new Thickness(0, 2, 0, 0) };
+        track.Children.Add(new Border { CornerRadius = new CornerRadius(1.5), Background = fg, Opacity = live ? 0.28 : 0.18 });
+        if (live)
+            track.Children.Add(new Border
+            {
+                Width = Math.Max(3, barW * level!.Value / 100.0), CornerRadius = new CornerRadius(1.5), HorizontalAlignment = HorizontalAlignment.Left,
+                Background = charging ? Theme.Brush(lightText ? Color.FromRgb(0x30, 0xD1, 0x58) : Color.FromRgb(0x1F, 0xA8, 0x45)) : Theme.Brush(Theme.BandColor(Levels.Band(level))),
+            });
+
+        var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(gapBefore, 0, 0, 0) };
+        stack.Children.Add(top);
+        stack.Children.Add(track);
+        row.Children.Add(stack);
+        // "…" (connecting) is always shown: it is the answer to a click.
+        if (number || placeholder == "…")
+            row.Children.Add(new TextBlock
+            {
+                Text = live ? $"{level}%" : placeholder, Foreground = fg, Opacity = live ? 1 : 0.6,
+                Margin = new Thickness(5, 0, 0, 1), VerticalAlignment = VerticalAlignment.Center,
+            });
+    }
+
     static readonly Geometry BoltShape = MakeBolt();
 
     static Geometry MakeBolt()
@@ -514,6 +615,7 @@ public sealed class TaskbarStrip : Window
         int y = (int)Math.Round(barTopOverride ?? tb.Top) + (barH - h) / 2;
         if (_gliding) return;   // the glide thread owns the position while the taskbar is moving
         _notShownSince = 0; _notShownWhy = null;
+        FitTo(bar, tb, rightEdge);
         if (!raise && x == _lastX && y == _lastY) return;
         _lastX = x; _lastY = y;
         // While gliding, only move: re-ordering windows involves Explorer, which is busy animating the taskbar and

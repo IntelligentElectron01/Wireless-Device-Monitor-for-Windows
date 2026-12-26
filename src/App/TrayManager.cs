@@ -48,7 +48,8 @@ public sealed class TrayManager : IDisposable
     public void Update()
     {
         var s = _c.Settings;
-        var pinned = s.Devices.Where(kv => kv.Value.Pinned && !kv.Value.Hidden).Select(kv => kv.Key).ToList();
+        var pinned = s.Devices.Where(kv => kv.Value.Pinned && !kv.Value.Hidden
+            && StripFit.ShowsPinned(kv.Key, _c.Devices.Any(d => d.Id == kv.Key && d.Connected))).Select(kv => kv.Key).ToList();
         // Pinned devices get their own tray icons only in "Tray" mode, or if the taskbar strip can't be shown.
         bool perDevice = pinned.Count > 0 && (s.PinnedDisplay == "Tray" || !_c.StripAvailable);
         var wanted = perDevice ? pinned : [""];

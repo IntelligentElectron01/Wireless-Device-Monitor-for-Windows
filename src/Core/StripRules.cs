@@ -39,6 +39,50 @@ public static class StripRules
         barRight > barLeft && barBottom > barTop && left <= barLeft && top <= barTop && right >= barRight && bottom >= barBottom;
 }
 
+/// <summary>How much the strip shows for each device.</summary>
+public enum StripDetail
+{
+    /// <summary>Icon, battery gauge and percentage.</summary>
+    Full,
+    /// <summary>Icon with a thin level bar under it, and the percentage.</summary>
+    Compact,
+    /// <summary>Icon with a thin level bar under it; the percentage only for a device that is running low.</summary>
+    Icons,
+}
+
+/// <summary>What the strip shows, and how much of it, for the room there is.</summary>
+public static class StripFit
+{
+    /// <summary>Once something has been left out, this much spare room is needed before it comes back, so a tray that
+    /// changes width by a few pixels (the clock, a passing icon) does not make the strip flip back and forth.</summary>
+    public const double SpareToGrow = 24;
+
+    /// <summary>
+    /// The width the strip may take. Windows does not say where the taskbar's app buttons end, so this is a fair
+    /// share of the taskbar: buttons that start at the left have the whole stretch up to the tray, centred ones
+    /// spread from the middle and only the right half is shared with them.
+    /// </summary>
+    /// <param name="barWidth">The taskbar's width, in units that already allow for the screen's scaling.</param>
+    /// <param name="trayLeft">Where the tray icons begin, from the taskbar's left end.</param>
+    public static double Budget(double barWidth, double trayLeft, bool centred) =>
+        Math.Max(0, centred ? (trayLeft - barWidth / 2) * 0.45 : trayLeft * 0.28);
+
+    /// <summary>The most detail that fits. <paramref name="widths"/> holds the strip's width at each detail, fullest first.</summary>
+    public static StripDetail Pick(IReadOnlyList<double> widths, double budget, StripDetail current)
+    {
+        for (int i = 0; i < widths.Count; i++)
+            if (widths[i] + (i < (int)current ? SpareToGrow : 0) <= budget) return (StripDetail)i;
+        return (StripDetail)(widths.Count - 1);
+    }
+
+    /// <summary>
+    /// Whether a pinned device has a place on the taskbar right now. Bluetooth devices stay while not connected,
+    /// because a click connects them. Devices on a Logitech receiver connect only by themselves, so an empty item
+    /// is of no use and they show only while connected.
+    /// </summary>
+    public static bool ShowsPinned(string id, bool connected) => connected || !id.StartsWith("LOGI", StringComparison.Ordinal);
+}
+
 /// <summary>When the device panel, or the strip's menu, closes without having been told that it lost focus.</summary>
 public static class PanelRules
 {

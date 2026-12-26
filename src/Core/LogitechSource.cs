@@ -110,7 +110,7 @@ public sealed partial class LogitechSource(Func<bool>? enabled = null) : IDevice
     /// <summary>While something is not answering (asleep, or not found yet), look again on the next scan instead.</summary>
     public static readonly TimeSpan RetryEvery = TimeSpan.FromSeconds(25);
     /// <summary>An idle mouse goes to sleep and stops answering. Keep showing its last level this long before calling it disconnected.</summary>
-    public static readonly TimeSpan AsleepGrace = TimeSpan.FromMinutes(45);
+    public static readonly TimeSpan AsleepGrace = TimeSpan.FromMinutes(10);
 
     sealed class Known
     {
