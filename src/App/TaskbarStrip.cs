@@ -496,12 +496,37 @@ public sealed class TaskbarStrip : Window
         if (_openTip is { } tip) tip.IsOpen = false;
         // The item lifts off, the others step back a little, and the dividers go until it is put down.
         System.Windows.Controls.Panel.SetZIndex(item, 1);
-        item.Background = Theme.Brush(_lightTaskbar ? Color.FromRgb(0xF6, 0xF6, 0xF6) : Color.FromRgb(0x1C, 0x1C, 0x1C));   // so what it passes over does not show through
-        Motion.To(ScaleOf(item), ScaleTransform.ScaleXProperty, 1.12, 140, Motion.Spring);
-        Motion.To(ScaleOf(item), ScaleTransform.ScaleYProperty, 1.12, 140, Motion.Spring);
+        PutInPill(item);
+        Motion.To(ScaleOf(item), ScaleTransform.ScaleXProperty, 1.08, 140, Motion.Spring);
+        Motion.To(ScaleOf(item), ScaleTransform.ScaleYProperty, 1.08, 140, Motion.Spring);
         foreach (var r in rows) if (r != item) Motion.To(r, OpacityProperty, 0.55, 140);
         foreach (var line in _items.Children.OfType<Border>()) Motion.To(line, OpacityProperty, 0, 100);
         return true;
+    }
+
+    /// <summary>
+    /// The item being dragged sits in a small solid pill, like the knob of a slider, which hides what it passes
+    /// over. The space beside the item is moved inside it, so the pill has room at its ends and nothing shifts.
+    /// </summary>
+    void PutInPill(StackPanel item)
+    {
+        double height = item.ActualHeight, width = item.ActualWidth, room = item.Margin.Left - 1;
+        if (item.Children[0] is FrameworkElement first) first.Margin = first.Margin with { Left = first.Margin.Left + room };
+        if (item.Children[^1] is FrameworkElement last) last.Margin = last.Margin with { Right = last.Margin.Right + room };
+        item.Margin = new Thickness(1, 0, 1, 0);
+        width += 2 * room;
+
+        // The narrow forms have a level bar near the bottom edge: a slightly taller pill, and for icons alone
+        // less round ends, keep the bar inside it.
+        double inset = _detail == StripDetail.Full ? 2 : 1, round = _detail == StripDetail.Icons ? 10 : (height - 2 * inset) / 2;
+        var shape = new RectangleGeometry(new Rect(0.5, inset, width - 1, height - 2 * inset), round, round);
+        var accent = Theme.Accent;
+        var picture = new DrawingGroup();
+        picture.Children.Add(new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(new Rect(0, 0, width, height))));
+        picture.Children.Add(new GeometryDrawing(Theme.Brush(_lightTaskbar ? Colors.White : Color.FromRgb(0x3A, 0x3A, 0x3C)), new Pen(Theme.Brush(accent), 1), shape));
+        var pill = new DrawingBrush(picture) { Opacity = 0 };
+        item.Background = pill;
+        Motion.To(pill, System.Windows.Media.Brush.OpacityProperty, 1, 100);
     }
 
     /// <summary>Puts the item down: it glides into its place, then the new order is remembered.</summary>
@@ -516,6 +541,7 @@ public sealed class TaskbarStrip : Window
         Motion.To(ShiftOf(d.Item), TranslateTransform.XProperty, StripOrder.Lefts(d.Widths, d.From, d.To, d.Gap)[d.From] - d.Lefts[d.From], ms, Motion.Spring);
         Motion.To(ScaleOf(d.Item), ScaleTransform.ScaleXProperty, 1, ms);
         Motion.To(ScaleOf(d.Item), ScaleTransform.ScaleYProperty, 1, ms);
+        if (d.Item.Background is DrawingBrush pill) Motion.To(pill, System.Windows.Media.Brush.OpacityProperty, 0, ms, new CubicEase { EasingMode = EasingMode.EaseIn });
         foreach (var r in d.Rows) if (r != d.Item) Motion.To(r, OpacityProperty, 1, ms);
         await Task.Delay(ms + 30);
         _drag = null;

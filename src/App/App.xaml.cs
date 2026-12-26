@@ -202,6 +202,7 @@ public partial class App : Application
         }
         if (demo && args.Contains("--drag-test"))
         {
+            if (args.Contains("--light")) { Theme.ForceDark = false; Theme.Apply(_c.Settings.Accent); }
             // Developer helper: drag an item, then let a device leave and come back, so each movement can be watched.
             _ = Dispatcher.BeginInvoke(async () =>
             {
